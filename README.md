@@ -1,6 +1,8 @@
 # HeimEnergie Dashboard
 
-**Version 0.4.0-alpha.4** · Deutsch · MIT-Lizenz · Home Assistant Community Dashboard
+Die Übersicht zeigt den gekoppelten TermuMeter-Haushaltszähler mit Ablesezeit und Verbrauch zwischen den letzten beiden gültigen Auslesungen.
+
+**Version 0.4.0-alpha.5** · Deutsch · MIT-Lizenz · Home Assistant Community Dashboard
 
 HeimEnergie ist eine mobile Energieoberfläche mit **Übersicht**, **Geräten** und **Auswertung**. In Verbindung mit der **HeimEnergie Integration v0.2.5 oder neuer** übernimmt es automatisch Geräte, Leistungs-, Energie- und Kostensensoren aus dem lokalen Katalog. **Ein Netzbezugszähler ist nicht erforderlich.**
 

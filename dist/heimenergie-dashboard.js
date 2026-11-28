@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.4 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.5 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.4";
+  const VERSION = "0.4.0-alpha.5";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -341,10 +341,29 @@
   }
 
   class HeimOverview extends HeimCard {
+    householdMeter() {
+      const meter = Object.values(this._hass.states).find(
+        entity => entity.attributes?.termumeter_register === "1.8.0"
+      );
+      if (!meter) return "";
+      const attrs = meter.attributes;
+      const date = raw => {
+        const dt = new Date(raw);
+        if (!raw || !Number.isFinite(dt.getTime())) return "—";
+        return dt.toLocaleString("de-DE", {dateStyle:"short", timeStyle:"short", timeZone:this._hass.config?.time_zone});
+      };
+      const number = raw => raw != null && raw !== "" && Number.isFinite(Number(raw))
+        ? Number(raw).toLocaleString("de-DE", {maximumFractionDigits:3}) + " kWh" : "—";
+      return `<div class="head"><h2 style="font-size:17px">Haushaltszähler</h2></div>
+        <div class="stats"><div class="tile"><div class="key">Zählerstand · Bezug</div>
+        <div class="value">${esc(number(meter.state))}</div><div class="sub">Abgelesen ${esc(date(attrs.read_at))}</div></div>
+        <div class="tile"><div class="key">Seit vorheriger Auslesung</div><div class="value">${esc(number(attrs.interval_kwh))}</div>
+        <div class="sub">${attrs.previous_at ? "Seit " + esc(date(attrs.previous_at)) : "Kein Vergleichswert"}</div></div></div>`;
+    }
     view(values,devices,price) {
       const live = devices.map((d)=>({d,v:inWatts(this._hass,d.power)})).filter(x=>x.v!==null).sort((a,b)=>b.v-a.v).slice(0,5);
       return `<div class="head"><h2>⚡ Energieübersicht</h2><span class="small muted">Live + Zeitraumwerte</span></div>
-        ${this.periodTabs()}${this.summary(values,price)}
+        ${this.householdMeter()}${this.periodTabs()}${this.summary(values,price)}
         <div class="head"><h2 style="font-size:17px">Aktuell größte Verbraucher</h2></div>
         ${live.length ? `<div class="stack">${live.map(({d,v})=>`<div class="row tile"><span>${icon(consumerIcon(d))} ${esc(displayName(d))}</span><strong>${watts(v)}</strong></div>`).join("")}</div>`:
         `<div class="empty">Noch keine verfügbaren Leistungssensoren konfiguriert.</div>`}`;

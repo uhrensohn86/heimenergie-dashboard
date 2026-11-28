@@ -1,5 +1,9 @@
 # Änderungsprotokoll
 
+## 0.4.0-alpha.5 – TermuMeter
+
+Die Übersicht zeigt den gekoppelten TermuMeter-Haushaltszähler mit Ablesezeit und Verbrauch zwischen den letzten beiden gültigen Auslesungen.
+
 ## 0.4.0-alpha.4 – Diagrammfarbe korrigiert
 
 - Gemeinsame Linienfarbe und transparente Füllung für Geräte- und Detailkurven.
