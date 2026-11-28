@@ -68,5 +68,15 @@ const flush=()=>new Promise(r=>setTimeout(r,0));
  // Unauthorized device IDs must never be navigated to.
  navigateTo=''; card.onClick({target:{closest:()=>({dataset:{action:'native-device',value:'forged'}})}});
  assert.equal(navigateTo,'');
+ // A known idle state already active before the window spans the full chart.
+ const sensor = hass.states['sensor.demo_power_b'];
+ sensor.last_changed = new Date(now-18*3600000).toISOString();
+ const device = {power:'sensor.demo_power_b'};
+ assert.match(card.chartFor(device), /M 0.00 40.00 H 160.00/);
+ delete sensor.last_changed;
+ // A genuine missing period splits the state trajectory.
+ card._historyData[device.power]=[{t:now-13*3600000,v:0},{t:now-8*3600000,v:null},
+                                 {t:now-2*3600000,v:2},{t:now-3600000,v:0}];
+ assert.equal((card.chartFor(device).match(/class="spark-path"/g)||[]).length,2);
  console.log('Device test passed: history batching, theme variables, link resolution, fallback, caching, and safety.');
 })().catch(err=>{console.error(err);process.exitCode=1});

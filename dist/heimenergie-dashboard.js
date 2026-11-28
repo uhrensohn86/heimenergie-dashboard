@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.6 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.7 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.6";
+  const VERSION = "0.4.0-alpha.7";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -234,16 +234,28 @@
     for(const p of valid) {maximum=Math.max(maximum,p.v);minimum=Math.min(minimum,p.v);}
     const range=Math.max(0.001,maximum-minimum);
     const width=detail?280:160, height=detail?150:36;
-    const samples=thinHistory(recent);
-    const segments=[]; let chunk=[];
-    for(const p of samples) {
-      if(p.v===null) { if(chunk.length>=2)segments.push(chunk); chunk=[]; continue; }
-      const x=Math.max(0,Math.min(width,width*(p.t-start)/(now-start)));
-      const y=height+4-height*(p.v-minimum)/range;
-      chunk.push(`${x.toFixed(2)} ${y.toFixed(2)}`);
+    const pathsBySegment=[];
+    let chunk=[];
+    function finish() {
+      if (chunk.length >= 2) {
+        const samples = thinHistory(chunk);
+        const x = t => Math.max(0,Math.min(width,width*(t-start)/(now-start))).toFixed(2);
+        const y = v => (height+4-height*(v-minimum)/range).toFixed(2);
+        let path = `M ${x(samples[0].t)} ${y(samples[0].v)}`;
+        for (const sample of samples.slice(1)) path += ` H ${x(sample.t)} V ${y(sample.v)}`;
+        pathsBySegment.push(`<path class="spark-path" d="${path}"></path>`);
+      }
+      chunk=[];
     }
-    if(chunk.length>=2) segments.push(chunk);
-    const paths=segments.map(coords=>`<path class="spark-path" d="M ${coords.join(" L ")}"></path>`).join("");
+    for (const point of recent) {
+      if (point.v === null) {
+        if (chunk.length) chunk.push({t:point.t,v:chunk.at(-1).v});
+        finish();
+      } else chunk.push(point);
+    }
+    finish();
+    const paths=pathsBySegment.join("");
+    if (!paths) return "";
     if(!detail) return paths;
     const formatter=new Intl.DateTimeFormat("de-DE",{hour:"2-digit",minute:"2-digit",...(timeZone?{timeZone}:{})});
     const grid=[0,0.5,1].map(fraction=>{
@@ -435,14 +447,26 @@
       const history=this._historyData[d.power]||[];
       const current=inWatts(this._hass,d.power);
       const end=Date.now();
-      const points=history.slice();
-      // Recorder can supply the last known value from before the window.
-      // Carry that known state to the visible left edge, without assuming zero.
       const start=end-HISTORY_WINDOW_MS;
-      if(points.length && points[0].t<start && points[0].v!==null) points.unshift({t:start,v:points[0].v});
-      // Add the current reading to the end of a real history series; never use it alone
-      // to create an invented trend line.
-      if(points.length && current!==null && end-points.at(-1).t>15000) points.push({t:end,v:current});
+      const live=this._hass.states?.[d.power];
+      const changed=Date.parse(live?.last_changed);
+      const events=history.slice();
+      // last_changed also supplies an anchor for an unchanged live state.
+      if (Number.isFinite(changed) && changed<=end) events.push({t:changed,v:current});
+      events.sort((a,b)=>a.t-b.t);
+      let anchor;
+      const points=[];
+      for (const point of events) {
+        if (point.t<=start) anchor=point;
+        else if (point.t<=end) points.push(point);
+      }
+      if (anchor) points.unshift({t:start,v:anchor.v});
+      // Carry a recorded state only across the period actually queried.
+      const tail=points.at(-1);
+      if (tail && tail.v!==null) {
+        const until=live && tail.v===current ? end : Math.min(end,this._historyRequestedAt);
+        if (until>tail.t) points.push({t:until,v:tail.v});
+      }
       const path=sparkline(points,end,detail,this._hass.config?.time_zone);
       if(detail && path) return `<div class="detail-history"><h3>Leistung · letzte ${HISTORY_HOURS} h</h3>${path}</div>`;
       if(path) return `<div class="spark-wrap"><svg class="spark" viewBox="0 0 160 44" preserveAspectRatio="none" role="img" aria-label="Leistungsverlauf der letzten ${HISTORY_HOURS} Stunden">${path}</svg><div class="spark-label">Leistung · letzte ${HISTORY_HOURS} h</div></div>`;
@@ -575,31 +599,36 @@
       const attrs = state.attributes;
       const heading = '<div class="head"><h2>Haushaltsbilanz</h2></div>';
       const retry = '<button data-balance="retry">Erneut laden</button>';
-      this.requestData("_archive", JSON.stringify([entity,attrs.reading_id,attrs.history_count]), {
+      this.requestData("_archive", JSON.stringify([entity,attrs.reading_id,attrs.history_count,attrs.monthly_count]), {
         type:"heimenergie/meter_history", entity_id:entity
       }, rows => {
-        const byTime = new Map(rows.map(([t,v]) => [Date.parse(t),Number(v)]));
-        return [...byTime].sort((a,b) => a[0]-b[0]);
+        const byTime = new Map(rows.map(([t,v,source]) => [Date.parse(t),[Date.parse(t),Number(v),source || "reading"]]));
+        return [...byTime.values()].sort((a,b) => a[0]-b[0]);
       });
       if (!this._archive) return heading + (this._archive === false ? "Historie nicht abrufbar. "+retry : "Auslesungen werden geladen …");
       const points = this._archive;
-      if (points.length < 2) return heading + "Zwei Auslesungen erforderlich. In TermuMeter „Jetzt abgleichen“ wählen.";
+      if (points.length < 2) return heading + `<p>${points.length} von mindestens 2 verschiedenen Stichtagen vorhanden. In TermuMeter „Jetzt abgleichen“ wählen.</p>` + retry;
       const mode = this._balanceMode || "interval";
       this._offset ??= 0;
       const zone = this._hass.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
       const [from,to] = balanceWindow(points,mode,this._offset,zone) || [0,0];
       const older = balanceWindow(points,mode,this._offset+1,zone);
-      const controls = '<div class="tabs">'+[["interval","Ablesungen"],["week","Woche"],["month","Monat"]].map(
+      const controls = '<div class="tabs">'+[["interval","Zählerstände"],["week","Woche"],["month","Monat"]].map(
         ([id,label]) => `<button data-balance="${id}" aria-pressed="${id===mode}">${label}</button>`).join("")+'</div>';
       const date = ms => new Date(ms).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short",timeZone:zone});
       const range = (a,b) => esc(date(a)+" – "+date(b));
       const title = mode === "month" ? new Date(from).toLocaleString("de-DE",{month:"long",year:"numeric",timeZone:zone}) :
-                    mode === "week" ? "Woche ab "+new Date(from).toLocaleDateString("de-DE",{timeZone:zone}) : "Ableseintervall";
+                    mode === "week" ? "Woche ab "+new Date(from).toLocaleDateString("de-DE",{timeZone:zone}) : "Zählerintervall";
       const nav = `<div class="row"><button data-balance="older" aria-label="Früher" ${!older || older[1]<=points[0][0]?"disabled":""}>‹ Früher</button><b>${esc(title)}</b><button data-balance="newer" ${!this._offset?"disabled":""}>Später ›</button></div>`;
       const start = Math.max(from,points[0][0]), end = Math.min(to,points.at(-1)[0]);
       const top = heading+controls+nav;
       if (start>=end) return top+'<p>Kein abgedeckter Zeitraum.</p>';
       const details = `<p>${start!==from || end!==to ? "Teilzeitraum · " : ""}${range(start,end)}</p>`;
+      const sourceLabel = t => {
+        const source=points.find(p=>p[0]===t)?.[2];
+        return ({monthly:"Monatsvorwert",reading:"Auslesung",interval:"Vorstand aus Ablesedifferenz"})[source] || "interpoliert";
+      };
+      const sources = `<p class="small muted">${sourceLabel(start)} → ${sourceLabel(end)}</p>`;
       const ids = devices.map(d => d.energy_month || d.energy_today || "");
       const first = Math.floor(start/HOUR)*HOUR-HOUR;
       const until = Math.ceil(end/HOUR)*HOUR;
@@ -629,7 +658,7 @@
       const wait = unique.length && !this._stats ? (this._stats===false ? "Statistikabruf fehlgeschlagen. "+retry : "Gerätestatistik wird geladen …") : "";
       const breakdown = devices.map((d,i) =>
         `<div class="row"><span>${esc(displayName(d))}</span><strong>${values[i]===null?"Daten fehlen":kwh(values[i])}</strong></div>`).join("");
-      return top+details+'<div class="stats">'+tile("Netzbezug",kwh(household))+tile("Erfasste Geräte",kwh(complete?sum:null))+
+      return top+details+sources+'<div class="stats">'+tile("Netzbezug",kwh(household))+tile("Erfasste Geräte",kwh(complete?sum:null))+
         tile("Nicht erfasster Verbrauch",kwh(complete?household-sum:null))+'</div><p class="small muted">'+esc(note)+wait+'</p><details><summary>Geräte im Vergleichszeitraum</summary>'+breakdown+'</details>';
     }
 
