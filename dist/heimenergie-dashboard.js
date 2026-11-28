@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.5 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.6 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.5";
+  const VERSION = "0.4.0-alpha.6";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -325,17 +325,12 @@
       `<button data-action="period" data-value="${key}" aria-pressed="${this._period===key}">${label}</button>`).join("")}</div>`; }
     summary(values,price) {
       const p=sumKnown(values,"power"), totals=fixedTotals(this._hass,this._source,this._period,values);
-      const e=totals.energyCoverage,c=totals.costCoverage;
+      const e=totals.energyCoverage;
       const periodLabel=PERIODS.find(x=>x[0]===this._period)?.[1]||"Zeitraum";
-      const baseBlock=this._source.mode==="backend" ? `<div class="tile"><div class="key">Grundpreis · ${esc(periodLabel)}</div><div class="value">${euro(totals.base)}</div><div class="sub">Einmal je Tarif, nicht pro Gerät</div></div>
-        <div class="tile"><div class="key">Erfasste Kosten inkl. Grundpreis</div><div class="value">${euro(totals.combined)}</div><div class="sub">Keine vollständige Haushaltsrechnung</div></div>` : "";
       return `<div class="stats">
         <div class="tile"><div class="key">Momentanleistung</div><div class="value">${watts(p.value)}</div><div class="sub">${p.known}/${p.total} Geräte</div></div>
         <div class="tile"><div class="key">Verbrauch · ${esc(periodLabel)}</div><div class="value">${kwh(totals.energy)}</div><div class="sub">${e.known}/${e.total} Geräte</div></div>
-        <div class="tile"><div class="key">Verbrauchskosten · ${esc(periodLabel)}</div><div class="value">${euro(totals.variable)}</div><div class="sub">Ohne Grundpreis</div></div>
-        ${baseBlock}
-        <div class="tile"><div class="key">Arbeitspreis</div><div class="value">${price === null ? "—" : fmt(price,4)}</div><div class="sub">€/kWh</div></div>
-      </div>${p.known<p.total||e.known<e.total||c.known<c.total?`<div class="note warn">Einige Geräte liefern nicht alle Werte für diesen Zeitraum. Summen können unvollständig sein (${e.known}/${e.total} kWh, ${c.known}/${c.total} €).</div>`:""}`;
+      </div>${noteCoverage(e,"Energie")}`;
     }
     view(values,devices,price) { return ""; }
   }
@@ -482,12 +477,169 @@
     }
   }
 
+  const HOUR = 3600000;
+  const DAY = 24 * HOUR;
+
+  function localDateNumber(ms, zone) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      year:"numeric", month:"numeric", day:"numeric", timeZone:zone
+    }).formatToParts(ms);
+    const part = type => Number(parts.find(p => p.type === type).value);
+    return Date.UTC(part("year"), part("month") - 1, part("day"));
+  }
+
+  // Find local midnight across DST changes, including dates with a skipped midnight.
+  const midnightCache = new Map();
+  function midnight(day, zone) {
+    const key = zone + "/" + day;
+    if (midnightCache.has(key)) return midnightCache.get(key);
+    let lo = day - DAY, hi = day + DAY;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (localDateNumber(mid, zone) < day) lo = mid;
+      else hi = mid;
+    }
+    if (midnightCache.size >= 128) midnightCache.clear();
+    midnightCache.set(key,hi);
+    return hi;
+  }
+
+  function balanceWindow(points, mode, offset, zone) {
+    const last = points.length - 1;
+    if (mode === "interval") {
+      const i = last - offset;
+      return i > 0 ? [points[i-1][0], points[i][0]] : null;
+    }
+    const anchor = new Date(localDateNumber(points[last][0], zone));
+    let start, end;
+    if (mode === "week") {
+      start = +anchor - ((anchor.getUTCDay()+6)%7 + offset*7)*DAY;
+      end = start + 7*DAY;
+    } else {
+      start = Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth()-offset, 1);
+      end = Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth()-offset+1, 1);
+    }
+    return [midnight(start, zone), midnight(end, zone)];
+  }
+
+  function readingAt(points, time) {
+    const i = points.findIndex(p => p[0] >= time);
+    if (i < 0) return null;
+    const [t,b] = points[i];
+    if (t === time) return b;
+    if (!i) return null;
+    const [start,a] = points[i-1];
+    return a + (b-a)*(time-start)/(t-start);
+  }
+
+  function hourlyEnergy(rows, start, end) {
+    const first = Math.floor(start/HOUR)*HOUR;
+    const byHour = new Map((rows || []).map(r => [r.start,r.sum]));
+    let total = 0;
+    for (let t=first; t<end; t+=HOUR) {
+      const prev = byHour.get(t-HOUR), curr = byHour.get(t);
+      if (!Number.isFinite(prev) || !Number.isFinite(curr) || curr < prev) return null;
+      total += (curr-prev)*(Math.min(t+HOUR,end)-Math.max(start,t))/HOUR;
+    }
+    return total;
+  }
+
   class HeimAnalysis extends HeimCard {
+    onClick(event) {
+      const b = event.target.closest("[data-balance]");
+      if (!b) { super.onClick(event); return; }
+      const action = b.dataset.balance;
+      if (action === "older") this._offset++;
+      else if (action === "newer") this._offset = Math.max(0,this._offset-1);
+      else if (action === "retry") { this._archiveKey = null; this._statsKey = null; }
+      else { this._balanceMode = action; this._offset = 0; }
+      this.render();
+    }
+
+    requestData(slot, key, message, transform) {
+      const keyField = slot+"Key";
+      if (this[keyField] === key) return;
+      this[keyField] = key;
+      this[slot] = null;
+      this._hass.callWS(message).then(data => {
+        if (this[keyField] === key) { this[slot] = transform(data); this.render(); }
+      }).catch(() => {
+        if (this[keyField] === key) { this[slot] = false; this.render(); }
+      });
+    }
+
+    balance(devices) {
+      const meter = Object.entries(this._hass.states).find(([,s]) => s.attributes?.termumeter_register === "1.8.0");
+      if (!meter || !this._hass.callWS) return "";
+      const [entity, state] = meter;
+      const attrs = state.attributes;
+      const heading = '<div class="head"><h2>Haushaltsbilanz</h2></div>';
+      const retry = '<button data-balance="retry">Erneut laden</button>';
+      this.requestData("_archive", JSON.stringify([entity,attrs.reading_id,attrs.history_count]), {
+        type:"heimenergie/meter_history", entity_id:entity
+      }, rows => {
+        const byTime = new Map(rows.map(([t,v]) => [Date.parse(t),Number(v)]));
+        return [...byTime].sort((a,b) => a[0]-b[0]);
+      });
+      if (!this._archive) return heading + (this._archive === false ? "Historie nicht abrufbar. "+retry : "Auslesungen werden geladen …");
+      const points = this._archive;
+      if (points.length < 2) return heading + "Zwei Auslesungen erforderlich. In TermuMeter „Jetzt abgleichen“ wählen.";
+      const mode = this._balanceMode || "interval";
+      this._offset ??= 0;
+      const zone = this._hass.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const [from,to] = balanceWindow(points,mode,this._offset,zone) || [0,0];
+      const older = balanceWindow(points,mode,this._offset+1,zone);
+      const controls = '<div class="tabs">'+[["interval","Ablesungen"],["week","Woche"],["month","Monat"]].map(
+        ([id,label]) => `<button data-balance="${id}" aria-pressed="${id===mode}">${label}</button>`).join("")+'</div>';
+      const date = ms => new Date(ms).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short",timeZone:zone});
+      const range = (a,b) => esc(date(a)+" – "+date(b));
+      const title = mode === "month" ? new Date(from).toLocaleString("de-DE",{month:"long",year:"numeric",timeZone:zone}) :
+                    mode === "week" ? "Woche ab "+new Date(from).toLocaleDateString("de-DE",{timeZone:zone}) : "Ableseintervall";
+      const nav = `<div class="row"><button data-balance="older" aria-label="Früher" ${!older || older[1]<=points[0][0]?"disabled":""}>‹ Früher</button><b>${esc(title)}</b><button data-balance="newer" ${!this._offset?"disabled":""}>Später ›</button></div>`;
+      const start = Math.max(from,points[0][0]), end = Math.min(to,points.at(-1)[0]);
+      const top = heading+controls+nav;
+      if (start>=end) return top+'<p>Kein abgedeckter Zeitraum.</p>';
+      const details = `<p>${start!==from || end!==to ? "Teilzeitraum · " : ""}${range(start,end)}</p>`;
+      const ids = devices.map(d => d.energy_month || d.energy_today || "");
+      const first = Math.floor(start/HOUR)*HOUR-HOUR;
+      const until = Math.ceil(end/HOUR)*HOUR;
+      const unique = [...new Set(ids.filter(Boolean))];
+      if (unique.length) {
+        this.requestData("_stats", JSON.stringify([unique,first,until,Math.floor(Date.now()/(5*60000))]),{
+          type:"recorder/statistics_during_period",start_time:new Date(first).toISOString(),
+          end_time:new Date(until).toISOString(),period:"hour",statistic_ids:unique,
+          units:{energy:"kWh"},types:["sum"]
+        }, data => data);
+      }
+      const meterValues = [readingAt(points,start), ...points.filter(p=>p[0]>start && p[0]<end).map(p=>p[1]), readingAt(points,end)];
+      if (meterValues.some((v,i)=>v===null || (i && v<meterValues[i-1]))) return top+details+"Zählerstand im Zeitraum rückläufig. Bilanz nicht verfügbar.";
+      const household = meterValues.at(-1)-meterValues[0];
+      const estimated = !points.some(p=>p[0]===start) || !points.some(p=>p[0]===end);
+      const partialHour = start%HOUR!==0 || end%HOUR!==0;
+      const values = ids.map(id => hourlyEnergy(this._stats?.[id], start, end));
+      const known = values.filter(v=>v!==null);
+      const complete = ids.length>0 && known.length===ids.length && unique.length===ids.length;
+      const sum = known.reduce((a,b)=>a+b,0);
+      const tile = (label,value) => `<div class="tile"><div class="key">${label}</div><div class="value">${value}</div></div>`;
+      let note = estimated ? "Zählerstand an der Kalendergrenze linear zwischen Ablesungen geschätzt. " : "";
+      if (partialHour) note += "Angebrochene Gerätestunden zeitanteilig geschätzt. ";
+      if (!complete) note += `${known.length}/${ids.length} Geräte mit vollständiger Stundenreihe. `;
+      if (unique.length !== ids.length && ids.every(Boolean)) note += "Gerätezähler mehrfach zugeordnet. ";
+      if (complete && household<sum) note += "Gerätesumme übersteigt den Netzbezug. ";
+      const wait = unique.length && !this._stats ? (this._stats===false ? "Statistikabruf fehlgeschlagen. "+retry : "Gerätestatistik wird geladen …") : "";
+      const breakdown = devices.map((d,i) =>
+        `<div class="row"><span>${esc(displayName(d))}</span><strong>${values[i]===null?"Daten fehlen":kwh(values[i])}</strong></div>`).join("");
+      return top+details+'<div class="stats">'+tile("Netzbezug",kwh(household))+tile("Erfasste Geräte",kwh(complete?sum:null))+
+        tile("Nicht erfasster Verbrauch",kwh(complete?household-sum:null))+'</div><p class="small muted">'+esc(note)+wait+'</p><details><summary>Geräte im Vergleichszeitraum</summary>'+breakdown+'</details>';
+    }
+
     view(values,devices,price) {
       const totals=fixedTotals(this._hass,this._source,this._period,values);
       const rows=values.filter(x=>x.cost!==null||x.energy!==null).sort((a,b)=>(b.cost??-1)-(a.cost??-1));
       const max=Math.max(0,...rows.map(x=>x.cost??0));
       return `<div class="head"><h2>📊 Auswertung</h2><span class="small muted">Erfasste Geräte</span></div>
+        ${this.balance(devices)}
+        <div class="head"><h2>Geräte und Kosten</h2></div>
         ${this.periodTabs()}
         <div class="stats">
           <div class="tile"><div class="key">Energie der überwachten Geräte</div><div class="value">${kwh(totals.energy)}</div><div class="sub">${totals.energyCoverage.known}/${devices.length} Geräte</div></div>

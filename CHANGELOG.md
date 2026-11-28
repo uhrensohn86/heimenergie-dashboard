@@ -1,5 +1,9 @@
 # Änderungsprotokoll
 
+## 0.4.0-alpha.6 – Haushaltsbilanz
+
+Die Auswertung zeigt eine Haushaltsbilanz für frühere Ableseintervalle, Kalenderwochen und Monate. Geräte werden für denselben Zeitraum aus den Home-Assistant-Stundenstatistiken ausgewertet. Schätzungen und Datenlücken sind gekennzeichnet. Die Energieübersicht zeigt nur Leistungs- und Verbrauchswerte.
+
 ## 0.4.0-alpha.5 – TermuMeter
 
 Die Übersicht zeigt den gekoppelten TermuMeter-Haushaltszähler mit Ablesezeit und Verbrauch zwischen den letzten beiden gültigen Auslesungen.
