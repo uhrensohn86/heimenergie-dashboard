@@ -1,5 +1,12 @@
 # Änderungsprotokoll
 
+## 0.4.0-alpha.8 – Stabile Geräteliste
+
+Die Haushaltsbilanz zeigt zuerst Zeitraum und Verbrauchswerte, danach die Herkunft der Zählerstände. Die aufklappbare Geräteliste zeigt die Zahl der Geräte mit vollständigen Vergleichsdaten und behält ihren Zustand bei Live-Updates.
+
+- Geöffneten und geschlossenen Zustand der Vergleichsliste bei HA-Updates, Zeitraumwechseln und vorübergehenden Ladeansichten erhalten.
+- Keine Änderung der Verbrauchsberechnung oder TermuMeter-Synchronisation.
+
 ## 0.4.0-alpha.7 – Stichtage und Verlauf
 
 Die Haushaltsbilanz kennzeichnet Auslesungen, Monatsvorwerte und interpolierte Grenzen. Leistungsdiagramme zeichnen bestätigte Zustände als Stufen und berücksichtigen den Beginn des aktuellen Zustands. Unbekannte Zeiträume bleiben offen.

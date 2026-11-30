@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.7 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.8 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.7";
+  const VERSION = "0.4.0-alpha.8";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -44,7 +44,7 @@
     .device-link { position:absolute; top:6px; right:6px; z-index:1; width:34px; height:34px; display:grid; place-items:center; border:1px solid transparent; background:var(--ha-card-background,var(--card-background-color)); border-radius:10px; color:var(--secondary-text-color); cursor:pointer; }
     .device-link:hover,.device-link:focus-visible { color:var(--primary-color); border-color:var(--divider-color); }
     .device-main:hover { background:var(--secondary-background-color,rgba(127,127,127,.05)); }
-    .detail-history{margin:20px 0}.detail-history h3{font-size:16px;font-weight:500}.detail-chart{display:block;width:100%;max-height:360px}.detail-chart text{fill:var(--secondary-text-color);font-size:11px}.detail-chart .spark-path{vector-effect:non-scaling-stroke}
+    [data-balance-details] summary{padding:12px 0;cursor:pointer;font-weight:600}[data-balance-details]{border-block:1px solid var(--divider-color);margin-block:12px 24px}.detail-history{margin:20px 0}.detail-history h3{font-size:16px;font-weight:500}.detail-chart{display:block;width:100%;max-height:360px}.detail-chart text{fill:var(--secondary-text-color);font-size:11px}.detail-chart .spark-path{vector-effect:non-scaling-stroke}
     .device .spark-wrap { margin-top:8px; height:50px; }
     .device .spark { display:block; width:100%; height:43px; overflow:visible; }
     .spark-path { fill:none; stroke:var(--accent-color,var(--primary-color)); stroke-width:2.4; stroke-linejoin:round; stroke-linecap:round; vector-effect:non-scaling-stroke; }
@@ -569,6 +569,15 @@
   }
 
   class HeimAnalysis extends HeimCard {
+    // HA state pushes rebuild the DOM. Preserve the user's expansion state,
+    // including across temporary loading/error views without a details node.
+    render() {
+      const previous = this.shadowRoot?.querySelector("[data-balance-details]");
+      if (previous) this._balanceDetailsOpen = previous.open;
+      super.render();
+      const current = this.shadowRoot?.querySelector("[data-balance-details]");
+      if (current) current.open = this._balanceDetailsOpen === true;
+    }
     onClick(event) {
       const b = event.target.closest("[data-balance]");
       if (!b) { super.onClick(event); return; }
@@ -658,8 +667,8 @@
       const wait = unique.length && !this._stats ? (this._stats===false ? "Statistikabruf fehlgeschlagen. "+retry : "Gerätestatistik wird geladen …") : "";
       const breakdown = devices.map((d,i) =>
         `<div class="row"><span>${esc(displayName(d))}</span><strong>${values[i]===null?"Daten fehlen":kwh(values[i])}</strong></div>`).join("");
-      return top+details+sources+'<div class="stats">'+tile("Netzbezug",kwh(household))+tile("Erfasste Geräte",kwh(complete?sum:null))+
-        tile("Nicht erfasster Verbrauch",kwh(complete?household-sum:null))+'</div><p class="small muted">'+esc(note)+wait+'</p><details><summary>Geräte im Vergleichszeitraum</summary>'+breakdown+'</details>';
+      return top+details+'<div class="stats">'+tile("Netzbezug",kwh(household))+tile("Erfasste Geräte",kwh(complete?sum:null))+
+        tile("Nicht erfasster Verbrauch",kwh(complete?household-sum:null))+'</div>'+sources+'<p class="small muted">'+esc(note)+wait+'</p><details data-balance-details><summary>Geräte im Vergleichszeitraum <span class="small muted">('+known.length+'/'+devices.length+' mit Daten)</span></summary>'+breakdown+'</details>';
     }
 
     view(values,devices,price) {
