@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.8 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.9 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.8";
+  const VERSION = "0.4.0-alpha.9";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -133,7 +133,8 @@
   };
   const noteCoverage = (aggregate, unit) => aggregate.known < aggregate.total
     ? `<div class="small muted">${aggregate.known} von ${aggregate.total} Geräten mit ${unit}-Werten · Teilsumme</div>` : "";
-  const style = () => `<style>${CSS}</style>`;
+  const style = () => `<style>${CSS} .energy-hero{background:linear-gradient(120deg,#082c34,#123e40);color:#effbf7;border-radius:22px;padding:24px;margin-bottom:24px}.energy-hero h2{font-size:30px;margin:4px 0 22px}.energy-hero strong{display:block;color:#96f5cf;font-size:clamp(40px,10vw,68px);line-height:1.2;font-variant-numeric:tabular-nums}.energy-hero small,.hero-date{color:#c0dbd6}.energy-device{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:46px;background:transparent;border:0;border-bottom:1px solid var(--divider-color);border-radius:0;color:var(--primary-text-color)}.balance-strip{display:flex;height:12px;background:#dc856d;border-radius:6px;overflow:hidden;margin:12px 0}.balance-strip i{background:#329f83}
+</style>`;
   const icon = (name) => `<ha-icon icon="${esc(name)}" style="--mdc-icon-size:20px"></ha-icon>`;
   const displayName = (d) => d.name || d.power || "Unbenannt";
   const safeDevices = (cfg) => Array.isArray(cfg.devices) ? cfg.devices.filter((d) => d && typeof d === "object") : [];
@@ -345,36 +346,6 @@
       </div>${noteCoverage(e,"Energie")}`;
     }
     view(values,devices,price) { return ""; }
-  }
-
-  class HeimOverview extends HeimCard {
-    householdMeter() {
-      const meter = Object.values(this._hass.states).find(
-        entity => entity.attributes?.termumeter_register === "1.8.0"
-      );
-      if (!meter) return "";
-      const attrs = meter.attributes;
-      const date = raw => {
-        const dt = new Date(raw);
-        if (!raw || !Number.isFinite(dt.getTime())) return "—";
-        return dt.toLocaleString("de-DE", {dateStyle:"short", timeStyle:"short", timeZone:this._hass.config?.time_zone});
-      };
-      const number = raw => raw != null && raw !== "" && Number.isFinite(Number(raw))
-        ? Number(raw).toLocaleString("de-DE", {maximumFractionDigits:3}) + " kWh" : "—";
-      return `<div class="head"><h2 style="font-size:17px">Haushaltszähler</h2></div>
-        <div class="stats"><div class="tile"><div class="key">Zählerstand · Bezug</div>
-        <div class="value">${esc(number(meter.state))}</div><div class="sub">Abgelesen ${esc(date(attrs.read_at))}</div></div>
-        <div class="tile"><div class="key">Seit vorheriger Auslesung</div><div class="value">${esc(number(attrs.interval_kwh))}</div>
-        <div class="sub">${attrs.previous_at ? "Seit " + esc(date(attrs.previous_at)) : "Kein Vergleichswert"}</div></div></div>`;
-    }
-    view(values,devices,price) {
-      const live = devices.map((d)=>({d,v:inWatts(this._hass,d.power)})).filter(x=>x.v!==null).sort((a,b)=>b.v-a.v).slice(0,5);
-      return `<div class="head"><h2>⚡ Energieübersicht</h2><span class="small muted">Live + Zeitraumwerte</span></div>
-        ${this.householdMeter()}${this.periodTabs()}${this.summary(values,price)}
-        <div class="head"><h2 style="font-size:17px">Aktuell größte Verbraucher</h2></div>
-        ${live.length ? `<div class="stack">${live.map(({d,v})=>`<div class="row tile"><span>${icon(consumerIcon(d))} ${esc(displayName(d))}</span><strong>${watts(v)}</strong></div>`).join("")}</div>`:
-        `<div class="empty">Noch keine verfügbaren Leistungssensoren konfiguriert.</div>`}`;
-    }
   }
 
   class HeimDevices extends HeimCard {
@@ -601,7 +572,7 @@
       });
     }
 
-    balance(devices) {
+    balance(devices,compact=false) {
       const meter = Object.entries(this._hass.states).find(([,s]) => s.attributes?.termumeter_register === "1.8.0");
       if (!meter || !this._hass.callWS) return "";
       const [entity, state] = meter;
@@ -665,6 +636,14 @@
       if (unique.length !== ids.length && ids.every(Boolean)) note += "Gerätezähler mehrfach zugeordnet. ";
       if (complete && household<sum) note += "Gerätesumme übersteigt den Netzbezug. ";
       const wait = unique.length && !this._stats ? (this._stats===false ? "Statistikabruf fehlgeschlagen. "+retry : "Gerätestatistik wird geladen …") : "";
+      if(compact) {
+        const share=complete && household>0 && sum>=0 && sum<=household ? 100*sum/household : null;
+        return heading+details+`<div class="row"><span>Netzbezug</span><strong>${kwh(household)}</strong></div>
+          ${share===null?"":`<div class="balance-strip"><i style="width:${share}%"></i></div>`}
+          <div class="row"><span>Erfasste Geräte</span><b>${kwh(complete?sum:null)}</b></div>
+          <div class="row"><span>Übriger Verbrauch</span><b>${kwh(complete?household-sum:null)}</b></div>
+          <p class="small muted">${esc(note)}${wait}</p>`;
+      }
       const breakdown = devices.map((d,i) =>
         `<div class="row"><span>${esc(displayName(d))}</span><strong>${values[i]===null?"Daten fehlen":kwh(values[i])}</strong></div>`).join("");
       return top+details+'<div class="stats">'+tile("Netzbezug",kwh(household))+tile("Erfasste Geräte",kwh(complete?sum:null))+
@@ -718,6 +697,40 @@
     const opts = `<option value="">— Nicht zugeordnet —</option>`+items.map(([id,s])=>`<option value="${esc(id)}" ${current===id?"selected":""}>${esc(s.attributes?.friendly_name||id)} (${esc(id)})</option>`).join("");
     return current && !items.some(([id])=>id===current)
       ? opts+`<option selected value="${esc(current)}">${esc(current)} (derzeit nicht gefunden)</option>` : opts;
+  }
+
+  class HeimOverview extends HeimAnalysis {
+    householdMeter() {
+      const meter = Object.values(this._hass.states).find(
+        entity => entity.attributes?.termumeter_register === "1.8.0"
+      );
+      if (!meter) return "";
+      const attrs = meter.attributes;
+      const date = raw => {
+        const dt = new Date(raw);
+        if (!raw || !Number.isFinite(dt.getTime())) return "—";
+        return dt.toLocaleString("de-DE", {dateStyle:"short", timeStyle:"short", timeZone:this._hass.config?.time_zone});
+      };
+      const number = raw => raw != null && raw !== "" && Number.isFinite(Number(raw))
+        ? Number(raw).toLocaleString("de-DE", {maximumFractionDigits:3}) + " kWh" : "—";
+      return `<div class="head"><h2 style="font-size:17px">Haushaltszähler</h2></div>
+        <div class="stats"><div class="tile"><div class="key">Zählerstand · Bezug</div>
+        <div class="value">${esc(number(meter.state))}</div><div class="sub">Abgelesen ${esc(date(attrs.read_at))}</div></div>
+        <div class="tile"><div class="key">Seit vorheriger Auslesung</div><div class="value">${esc(number(attrs.interval_kwh))}</div>
+        <div class="sub">${attrs.previous_at ? "Seit " + esc(date(attrs.previous_at)) : "Kein Vergleichswert"}</div></div></div>`;
+    }
+    view(values,devices,price) {
+      const power=sumKnown(values,"power");
+      const active=values.filter(x=>x.power>0).sort((a,b)=>b.power-a.power);
+      const totals=fixedTotals(this._hass,this._source,this._period,values);
+      const date=new Date().toLocaleDateString("de-DE",{weekday:"long",day:"numeric",month:"long",timeZone:this._hass.config?.time_zone});
+      return `<header class="energy-hero"><div class="hero-date">${esc(date)}</div><h2>Übersicht</h2>
+        <div>Geräteleistung jetzt</div><strong>${watts(power.value)}</strong>
+        <small>${power.known} von ${power.total} Geräten mit Leistungswert</small></header>
+        ${this.balance(devices,true)}
+        <h2>Aktive Geräte</h2>${active.map(({device,power})=>`<button class="energy-device" data-action="entity-info" data-value="${esc(device.power)}"><span>${icon(consumerIcon(device))} ${esc(displayName(device))}</span><b>${watts(power)}</b></button>`).join("")||'<p>Keine aktiven Geräte gemeldet.</p>'}
+        <h2>Geräteverbrauch</h2>${this.periodTabs()}<p class="value">${kwh(totals.energy)}</p>${noteCoverage(totals.energyCoverage,"Energie")}${this.householdMeter()}`;
+    }
   }
 
   class HeimEditor extends HTMLElement {

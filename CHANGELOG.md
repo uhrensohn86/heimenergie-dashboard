@@ -1,5 +1,10 @@
 # Änderungsprotokoll
 
+## v0.4.0-alpha.9 – Neue Übersicht
+
+Mobile Übersicht mit petrolfarbener Live-Leistung, TermuMeter-Bilanz für das aktuelle Ableseintervall und aktiven Geräten nach Watt. Der Anteilsbalken erscheint bei vollständiger, plausibler Abdeckung.
+
+
 ## 0.4.0-alpha.8 – Stabile Geräteliste
 
 Die Haushaltsbilanz zeigt zuerst Zeitraum und Verbrauchswerte, danach die Herkunft der Zählerstände. Die aufklappbare Geräteliste zeigt die Zahl der Geräte mit vollständigen Vergleichsdaten und behält ihren Zustand bei Live-Updates.
