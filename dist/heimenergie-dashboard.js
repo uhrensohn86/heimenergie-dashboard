@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.9 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.10 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.9";
+  const VERSION = "0.4.0-alpha.10";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -133,7 +133,7 @@
   };
   const noteCoverage = (aggregate, unit) => aggregate.known < aggregate.total
     ? `<div class="small muted">${aggregate.known} von ${aggregate.total} Geräten mit ${unit}-Werten · Teilsumme</div>` : "";
-  const style = () => `<style>${CSS} .energy-hero{background:linear-gradient(120deg,#082c34,#123e40);color:#effbf7;border-radius:22px;padding:24px;margin-bottom:24px}.energy-hero h2{font-size:30px;margin:4px 0 22px}.energy-hero strong{display:block;color:#96f5cf;font-size:clamp(40px,10vw,68px);line-height:1.2;font-variant-numeric:tabular-nums}.energy-hero small,.hero-date{color:#c0dbd6}.energy-device{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:46px;background:transparent;border:0;border-bottom:1px solid var(--divider-color);border-radius:0;color:var(--primary-text-color)}.balance-strip{display:flex;height:12px;background:#dc856d;border-radius:6px;overflow:hidden;margin:12px 0}.balance-strip i{background:#329f83}
+  const style = () => `<style>${CSS} section{padding:10px 0 14px;border-bottom:1px solid var(--divider-color)} .home-link{display:flex;justify-content:space-between;align-items:center;font-size:1.15rem;font-weight:650;min-height:44px}.home-link,.energy-device{color:var(--primary-text-color);text-decoration:none}.home-link span{color:var(--primary-color)} .energy-hero{background:linear-gradient(120deg,#082c34,#123e40);color:#effbf7;border-radius:22px;padding:24px;margin-bottom:24px}.energy-hero h2{font-size:30px;margin:4px 0 22px}.energy-hero strong{display:block;color:#96f5cf;font-size:clamp(40px,10vw,68px);line-height:1.2;font-variant-numeric:tabular-nums}.energy-hero small,.hero-date{color:#c0dbd6}.energy-device{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:46px;background:transparent;border:0;border-bottom:1px solid var(--divider-color);border-radius:0;color:var(--primary-text-color)}.balance-strip{display:flex;height:12px;background:#dc856d;border-radius:6px;overflow:hidden;margin:12px 0}.balance-strip i{background:#329f83}
 </style>`;
   const icon = (name) => `<ha-icon icon="${esc(name)}" style="--mdc-icon-size:20px"></ha-icon>`;
   const displayName = (d) => d.name || d.power || "Unbenannt";
@@ -451,6 +451,7 @@
       if (this._sort==="power") sorted.sort((a,b)=>(b.power??-Infinity)-(a.power??-Infinity));
       else if (this._sort==="cost") sorted.sort((a,b)=>(b.cost??-Infinity)-(a.cost??-Infinity));
       else sorted.sort((a,b)=>displayName(a.device).localeCompare(displayName(b.device),"de"));
+      if (!this._openedLink && window.location?.search) { this._openedLink=true; this._detail=new URLSearchParams(window.location.search).get("geraet")||""; }
       const chosen = values.find((x)=>x.device.power===this._detail);
       if (chosen && this._detail) return `<div class="head"><h2>${icon(consumerIcon(chosen.device))} ${esc(displayName(chosen.device))}</h2><button data-action="back" class="device-main" style="width:auto;border:1px solid var(--divider-color);border-radius:10px">← Alle Geräte</button></div>
         ${this.periodTabs()}<div class="stats">
@@ -588,7 +589,7 @@
       if (!this._archive) return heading + (this._archive === false ? "Historie nicht abrufbar. "+retry : "Auslesungen werden geladen …");
       const points = this._archive;
       if (points.length < 2) return heading + `<p>${points.length} von mindestens 2 verschiedenen Stichtagen vorhanden. In TermuMeter „Jetzt abgleichen“ wählen.</p>` + retry;
-      const mode = this._balanceMode || "interval";
+      const mode = compact ? "month" : this._balanceMode || (this._config?.section==="balance" ? "month" : "interval");
       this._offset ??= 0;
       const zone = this._hass.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
       const [from,to] = balanceWindow(points,mode,this._offset,zone) || [0,0];
@@ -601,7 +602,8 @@
                     mode === "week" ? "Woche ab "+new Date(from).toLocaleDateString("de-DE",{timeZone:zone}) : "Zählerintervall";
       const nav = `<div class="row"><button data-balance="older" aria-label="Früher" ${!older || older[1]<=points[0][0]?"disabled":""}>‹ Früher</button><b>${esc(title)}</b><button data-balance="newer" ${!this._offset?"disabled":""}>Später ›</button></div>`;
       const start = Math.max(from,points[0][0]), end = Math.min(to,points.at(-1)[0]);
-      const top = heading+controls+nav;
+      const top = compact ? heading : heading+controls+nav;
+      if (compact && start>from) return heading+'<p>Monatsanfang nicht durch Zählerstände abgedeckt.</p>';
       if (start>=end) return top+'<p>Kein abgedeckter Zeitraum.</p>';
       const details = `<p>${start!==from || end!==to ? "Teilzeitraum · " : ""}${range(start,end)}</p>`;
       const sourceLabel = t => {
@@ -650,12 +652,35 @@
         tile("Nicht erfasster Verbrauch",kwh(complete?household-sum:null))+'</div>'+sources+'<p class="small muted">'+esc(note)+wait+'</p><details data-balance-details><summary>Geräte im Vergleichszeitraum <span class="small muted">('+known.length+'/'+devices.length+' mit Daten)</span></summary>'+breakdown+'</details>';
     }
 
+    monthHistory(devices) {
+      const zone = this._hass.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const now = new Date(localDateNumber(Date.now(),zone));
+      const start = midnight(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1),zone);
+      const keys = devices.map(d=>d.cost_month);
+      const ids = [...new Set(keys.filter(Boolean))];
+      if (!ids.length || !this._hass.callWS) return "";
+      const periodStart = midnight(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-12,1),zone);
+      this.requestData("_months",JSON.stringify([ids,start,zone]),{
+        type:"recorder/statistics_during_period",period:"month",types:["change"],
+        start_time:new Date(periodStart).toISOString(),end_time:new Date(start).toISOString(),statistic_ids:ids
+      },data=>data);
+      const label = ms=>new Date(ms).toLocaleDateString("de-DE",{month:"long",year:"numeric",timeZone:zone});
+      const months = [...new Set(Object.values(this._months||{}).flatMap(rows=>rows.map(r=>r.start)))].filter(ms=>ms<start).sort((a,b)=>b-a);
+      const rows = months.map(ms=>{
+        const costs = keys.map(id=>this._months[id]?.find(r=>r.start===ms)?.change);
+        const valid = costs.every(Number.isFinite) && ids.length===devices.length;
+        return `<div class="row"><span>${esc(label(ms))}</span><b>${valid?euro(costs.reduce((a,b)=>a+b,0)):"Daten unvollständig"}</b></div>`;
+      }).join("");
+      return '<h3>Gerätekosten nach Monat</h3>'+ (rows || (this._months===null?"Monatswerte werden geladen …":"Keine historischen Kostenstatistiken verfügbar."));
+    }
+
     view(values,devices,price) {
+      if (this._config.section==="balance") return this.balance(devices) || "<h2>Haushaltsbilanz</h2><p>Kein Haushaltszähler verbunden.</p>";
       const totals=fixedTotals(this._hass,this._source,this._period,values);
       const rows=values.filter(x=>x.cost!==null||x.energy!==null).sort((a,b)=>(b.cost??-1)-(a.cost??-1));
       const max=Math.max(0,...rows.map(x=>x.cost??0));
-      return `<div class="head"><h2>📊 Auswertung</h2><span class="small muted">Erfasste Geräte</span></div>
-        ${this.balance(devices)}
+      return `<div class="head"><h2>${this._config.section==="costs"?"Kostenübersicht":"Auswertung"}</h2><span class="small muted">Erfasste Geräte</span></div>
+        ${this._config.section==="costs" ? this.monthHistory(devices) : this.balance(devices)}
         <div class="head"><h2>Geräte und Kosten</h2></div>
         ${this.periodTabs()}
         <div class="stats">
@@ -724,12 +749,17 @@
       const active=values.filter(x=>x.power>0).sort((a,b)=>b.power-a.power);
       const totals=fixedTotals(this._hass,this._source,this._period,values);
       const date=new Date().toLocaleDateString("de-DE",{weekday:"long",day:"numeric",month:"long",timeZone:this._hass.config?.time_zone});
-      return `<header class="energy-hero"><div class="hero-date">${esc(date)}</div><h2>Übersicht</h2>
+      const root=(window.location?.pathname||"").split("/").filter(Boolean)[0]||"lovelace";
+      const link=(path,label)=>`<a class="home-link" href="/${esc(root)}/${path}">${label} <span aria-hidden="true">›</span></a>`;
+      const balance=this.balance(devices,true);
+      return `<header class="energy-hero" style="padding:16px 20px;margin-bottom:12px"><small>${esc(date)}</small>
         <div>Geräteleistung jetzt</div><strong>${watts(power.value)}</strong>
         <small>${power.known} von ${power.total} Geräten mit Leistungswert</small></header>
-        ${this.balance(devices,true)}
-        <h2>Aktive Geräte</h2>${active.map(({device,power})=>`<button class="energy-device" data-action="entity-info" data-value="${esc(device.power)}"><span>${icon(consumerIcon(device))} ${esc(displayName(device))}</span><b>${watts(power)}</b></button>`).join("")||'<p>Keine aktiven Geräte gemeldet.</p>'}
-        <h2>Geräteverbrauch</h2>${this.periodTabs()}<p class="value">${kwh(totals.energy)}</p>${noteCoverage(totals.energyCoverage,"Energie")}${this.householdMeter()}`;
+        <section>${link("haushaltsbilanz","Haushaltsbilanz")}${balance.replace(/^<div class="head"><h2>Haushaltsbilanz<\/h2><\/div>/,"")||"Kein Haushaltszähler verbunden."}</section>
+        <section>${link("geraete","Aktive Geräte")}${active.map(({device,power})=>`<a class="energy-device" href="/${esc(root)}/geraete?geraet=${encodeURIComponent(device.power)}"><span>${icon(consumerIcon(device))} ${esc(displayName(device))}</span><b>${watts(power)}</b></a>`).join("")||"Keine aktiven Geräte gemeldet."}</section>
+        <section>${link("auswertung","Kosten im laufenden Monat")}<div class="row"><span>Erfasste Geräte</span><b>${totals.variable===null?"Keine Kostendaten":euro(totals.variable)}</b></div>
+        ${totals.base!=null?`<div class="row"><span>Grundpreis</span><b>${euro(totals.base)}</b></div>`:""}
+        ${totals.combined!=null?`<div class="row"><strong>Erfasst inkl. Grundpreis</strong><b>${euro(totals.combined)}</b></div>`:""}${noteCoverage(totals.costCoverage,"Kosten")}</section>`;
     }
   }
 
@@ -860,7 +890,8 @@
       return { title:"HeimEnergie", views:[
         { title:"Übersicht",path:"uebersicht",icon:"mdi:view-dashboard",type:"panel",cards:[{type:"custom:heimenergie-overview",...shared}] },
         { title:"Geräte",path:"geraete",icon:"mdi:power-plug",type:"panel",cards:[{type:"custom:heimenergie-devices",...shared}] },
-        { title:"Auswertung",path:"auswertung",icon:"mdi:chart-bar",type:"panel",cards:[{type:"custom:heimenergie-analysis",...shared}] },
+        { title:"Kosten",path:"auswertung",icon:"mdi:chart-bar",type:"panel",cards:[{type:"custom:heimenergie-analysis",section:"costs",...shared}] },
+        { title:"Haushaltsbilanz",path:"haushaltsbilanz",icon:"mdi:scale-balance",type:"panel",cards:[{type:"custom:heimenergie-analysis",section:"balance",...shared}] },
       ]};
     }
   }

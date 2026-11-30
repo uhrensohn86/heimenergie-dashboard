@@ -1,5 +1,14 @@
 # HeimEnergie Dashboard
 
+## v0.4.0-alpha.10
+
+
+Die Live-Leistung steht oben. Haushaltsbilanz, aktive Geräte und Kosten führen in eigene Ansichten. Einzelne Verbraucher öffnen direkt ihre Gerätedetails.
+
+Die Bilanz zeigt den Monat der jüngsten Ablesung bis zu deren Zeitpunkt. Liegt die Monatsgrenze zwischen zwei Messungen, wird der Anfangswert interpoliert und gekennzeichnet. Fehlt die Abdeckung, erscheint ein Hinweis.
+
+Die Kostenkarte zeigt Gerätekosten des laufenden Kalendermonats und den verfügbaren Grundpreis. Die Detailansicht enthält Zeitraumauswahl, Geräteaufschlüsselung und verfügbare Kostenstatistiken der letzten zwölf abgeschlossenen Monate. Historische Summen benötigen Kostenstatistiken für alle zugeordneten Geräte.
+
 ## v0.4.0-alpha.9 – Neue Übersicht
 
 Mobile Übersicht mit petrolfarbener Live-Leistung, TermuMeter-Bilanz für das aktuelle Ableseintervall und aktiven Geräten nach Watt. Der Anteilsbalken erscheint bei vollständiger, plausibler Abdeckung.
