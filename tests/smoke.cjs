@@ -24,9 +24,9 @@ const Analysis=registry.get('heimenergie-analysis');
 (async()=>{
   const oldConfig={devices:[{name:'Altes Testgerät',power:'sensor.demo_power_a',energy_month:'sensor.demo_energy_a'}],tariff_fixed:0.25};
   const generated=await Strategy.generate(oldConfig,{});
-  assert.equal(generated.views.length,4);
+  assert.equal(generated.views.map(v=>v.path).join(","),"uebersicht,haushaltsbilanz,geraete,auswertung");
   assert.equal(generated.views[0].cards[0].catalog_entity,'sensor.heimenergie_katalog');
-  assert.equal(generated.views[1].cards[0].type,'custom:heimenergie-devices');
+  assert.equal(generated.views[2].cards[0].type,'custom:heimenergie-devices');
   // Backend first, even if v0.1.x left manual entries in dashboard strategy config.
   const hass={states:{
     'sensor.heimenergie_katalog':{state:'2',attributes:{heimenergie_catalog_version:1,
@@ -58,11 +58,11 @@ const Analysis=registry.get('heimenergie-analysis');
   assert.doesNotMatch(overview.shadowRoot.innerHTML,/0,3000/);
   assert.match(overview.shadowRoot.innerHTML,/2 Geräte/);
   assert.doesNotMatch(overview.shadowRoot.innerHTML,/Altes Testgerät/);
-  const devices=new Devices(); devices.setConfig(generated.views[1].cards[0]); devices.hass=hass;
+  const devices=new Devices(); devices.setConfig(generated.views[2].cards[0]); devices.hass=hass;
   assert.match(devices.shadowRoot.innerHTML,/Messpunkt Beta/);
   devices._detail="sensor.demo_power_b";devices.render();
   assert.match(devices.shadowRoot.innerHTML,/Plug B/);
-  const analysis=new Analysis(); analysis.setConfig(generated.views[2].cards[0]); analysis.hass=hass;
+  const analysis=new Analysis(); analysis.setConfig(generated.views[3].cards[0]); analysis.hass=hass;
   assert.match(analysis.shadowRoot.innerHTML,/Grundpreis/);
   assert.match(analysis.shadowRoot.innerHTML,/19,00 €/);
   assert.match(analysis.shadowRoot.innerHTML,/Messpunkt Alpha/);

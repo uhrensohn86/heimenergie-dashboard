@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.10 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.11 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.10";
+  const VERSION = "0.4.0-alpha.11";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -133,7 +133,29 @@
   };
   const noteCoverage = (aggregate, unit) => aggregate.known < aggregate.total
     ? `<div class="small muted">${aggregate.known} von ${aggregate.total} Geräten mit ${unit}-Werten · Teilsumme</div>` : "";
-  const style = () => `<style>${CSS} section{padding:10px 0 14px;border-bottom:1px solid var(--divider-color)} .home-link{display:flex;justify-content:space-between;align-items:center;font-size:1.15rem;font-weight:650;min-height:44px}.home-link,.energy-device{color:var(--primary-text-color);text-decoration:none}.home-link span{color:var(--primary-color)} .energy-hero{background:linear-gradient(120deg,#082c34,#123e40);color:#effbf7;border-radius:22px;padding:24px;margin-bottom:24px}.energy-hero h2{font-size:30px;margin:4px 0 22px}.energy-hero strong{display:block;color:#96f5cf;font-size:clamp(40px,10vw,68px);line-height:1.2;font-variant-numeric:tabular-nums}.energy-hero small,.hero-date{color:#c0dbd6}.energy-device{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:46px;background:transparent;border:0;border-bottom:1px solid var(--divider-color);border-radius:0;color:var(--primary-text-color)}.balance-strip{display:flex;height:12px;background:#dc856d;border-radius:6px;overflow:hidden;margin:12px 0}.balance-strip i{background:#329f83}
+  const detailStyle = `
+    .detail-page {
+      --heim-surface: linear-gradient(120deg,#082c34,#123e40);
+      --heim-highlight: #96f5cf;
+    }
+    .detail-page > .head:first-child {
+      background:var(--heim-surface); color:#effbf7;
+      border-radius:18px; padding:16px 20px; margin-bottom:14px;
+    }
+    .detail-page > .head:first-child .muted { color:#c0dbd6; }
+    .detail-page > .head:first-child button { color:inherit; }
+    .detail-page .tabs button[aria-pressed=true] {
+      background:#14574f; border-color:#358576; color:#f0fff9;
+    }
+    .detail-page .stats .tile:first-child {
+      background:var(--heim-surface); color:var(--heim-highlight);
+    }
+    .detail-page .stats .tile:first-child :is(.key,.sub) { color:#c0dbd6; }
+    .detail-page .tile, .detail-page .device { border-radius:14px; }
+    .detail-page .bar span { background:#329f83; }
+    .detail-page .value { font-variant-numeric:tabular-nums; }
+  `;
+  const style = () => `<style>${CSS} ${detailStyle} section{padding:10px 0 14px;border-bottom:1px solid var(--divider-color)} .home-link{display:flex;justify-content:space-between;align-items:center;font-size:1.15rem;font-weight:650;min-height:44px}.home-link,.energy-device{color:var(--primary-text-color);text-decoration:none}.home-link span{color:var(--primary-color)} .energy-hero{background:linear-gradient(120deg,#082c34,#123e40);color:#effbf7;border-radius:22px;padding:24px;margin-bottom:24px}.energy-hero h2{font-size:30px;margin:4px 0 22px}.energy-hero strong{display:block;color:#96f5cf;font-size:clamp(40px,10vw,68px);line-height:1.2;font-variant-numeric:tabular-nums}.energy-hero small,.hero-date{color:#c0dbd6}.energy-device{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:46px;background:transparent;border:0;border-bottom:1px solid var(--divider-color);border-radius:0;color:var(--primary-text-color)}.balance-strip{display:flex;height:12px;background:#dc856d;border-radius:6px;overflow:hidden;margin:12px 0}.balance-strip i{background:#329f83}
 </style>`;
   const icon = (name) => `<ha-icon icon="${esc(name)}" style="--mdc-icon-size:20px"></ha-icon>`;
   const displayName = (d) => d.name || d.power || "Unbenannt";
@@ -332,7 +354,7 @@
         ? `<div class="head"><h2>⚡ HeimEnergie</h2></div><div class="note warn">Kein HeimEnergie-Katalog gefunden. Bitte zuerst die HeimEnergie-Integration unter Einstellungen → Geräte & Dienste einrichten. Der Standard-Katalog ist ${esc(cfg.catalog_entity||DEFAULT_CATALOG)}.</div>`
         : this.view(values,devices,price);
       const sourceLabel=source.mode==="backend" ? "Automatisch aus HeimEnergie-Integration" : source.mode==="manual" ? "Manuelle Alt-Konfiguration" : "Keine Datenquelle";
-      this.shadowRoot.innerHTML=style()+`<ha-card>${body}<div class="hr"></div><div class="small muted">HeimEnergie v${VERSION} · ${devices.length} ${devices.length===1?"Gerät":"Geräte"} · ${sourceLabel} · Nur überwachte Geräte</div></ha-card>`;
+      this.shadowRoot.innerHTML=style()+`<ha-card class="${this instanceof HeimOverview ? "" : "detail-page"}">${body}<div class="hr"></div><div class="small muted">HeimEnergie v${VERSION} · ${devices.length} ${devices.length===1?"Gerät":"Geräte"} · ${sourceLabel} · Nur überwachte Geräte</div></ha-card>`;
     }
     periodTabs() { return `<div class="tabs" aria-label="Zeitraum">${PERIODS.map(([key,label])=>
       `<button data-action="period" data-value="${key}" aria-pressed="${this._period===key}">${label}</button>`).join("")}</div>`; }
@@ -675,7 +697,7 @@
     }
 
     view(values,devices,price) {
-      if (this._config.section==="balance") return this.balance(devices) || "<h2>Haushaltsbilanz</h2><p>Kein Haushaltszähler verbunden.</p>";
+      if (this._config.section==="balance") return this.balance(devices) || '<div class="head"><h2>Haushaltsbilanz</h2></div><p>Kein Haushaltszähler verbunden.</p>';
       const totals=fixedTotals(this._hass,this._source,this._period,values);
       const rows=values.filter(x=>x.cost!==null||x.energy!==null).sort((a,b)=>(b.cost??-1)-(a.cost??-1));
       const max=Math.max(0,...rows.map(x=>x.cost??0));
@@ -889,9 +911,9 @@
       };
       return { title:"HeimEnergie", views:[
         { title:"Übersicht",path:"uebersicht",icon:"mdi:view-dashboard",type:"panel",cards:[{type:"custom:heimenergie-overview",...shared}] },
+        { title:"Haushaltsbilanz",path:"haushaltsbilanz",icon:"mdi:scale-balance",type:"panel",cards:[{type:"custom:heimenergie-analysis",section:"balance",...shared}] },
         { title:"Geräte",path:"geraete",icon:"mdi:power-plug",type:"panel",cards:[{type:"custom:heimenergie-devices",...shared}] },
         { title:"Kosten",path:"auswertung",icon:"mdi:chart-bar",type:"panel",cards:[{type:"custom:heimenergie-analysis",section:"costs",...shared}] },
-        { title:"Haushaltsbilanz",path:"haushaltsbilanz",icon:"mdi:scale-balance",type:"panel",cards:[{type:"custom:heimenergie-analysis",section:"balance",...shared}] },
       ]};
     }
   }
