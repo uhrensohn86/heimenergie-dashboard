@@ -562,17 +562,136 @@
     return total;
   }
 
+  // Separate manual and TermuMeter sources: never mix unrelated registers.
+  function householdEntry(hass) {
+    const entries = Object.entries(hass?.states || {});
+    return entries.find(([,s]) => s.state !== "unavailable" && s.attributes?.termumeter_register === "1.8.0") ||
+      entries.find(([,s]) => s.state !== "unavailable" && s.attributes?.heimenergie_manual_meter === true);
+  }
+  function manualLocalTime(ms) {
+    const date = new Date(ms);
+    return new Date(ms - date.getTimezoneOffset()*60000).toISOString().slice(0,19);
+  }
+  function manualUTC(value) {
+    const normalized = value.length === 16 ? value + ":00" : value;
+    const date = new Date(normalized);
+    if (!Number.isFinite(date.getTime()) || manualLocalTime(date.getTime()) !== normalized)
+      throw new Error("Ungültiger lokaler Ablesezeitpunkt (ggf. Zeitumstellung).");
+    return date.toISOString();
+  }
+  function historyMonth(now, zone, offset) {
+    const local = new Date(localDateNumber(now,zone));
+    const month = local.getUTCMonth()-offset;
+    return [midnight(Date.UTC(local.getUTCFullYear(),month,1),zone),
+            midnight(Date.UTC(local.getUTCFullYear(),month+1,1),zone)];
+  }
+  function historicDeviceCost(energy, recorded, price) {
+    if (Number.isFinite(recorded) && recorded >= 0)
+      return {value:recorded,kind:"recorded"};
+    if (Number.isFinite(energy) && energy >= 0 && Number.isFinite(price) && price >= 0)
+      return {value:energy*price,kind:"estimated"};
+    return {value:null,kind:"missing"};
+  }
   class HeimAnalysis extends HeimCard {
     // HA state pushes rebuild the DOM. Preserve the user's expansion state,
     // including across temporary loading/error views without a details node.
     render() {
+      if (this._manualDraft && householdEntry(this._hass)?.[0] !== this._manualDraft.entity) this._manualDraft=null;
+      if (this._manualDraft && !this._manualForce && this.shadowRoot?.querySelector("[data-manual-form]")) return;
       const previous = this.shadowRoot?.querySelector("[data-balance-details]");
       if (previous) this._balanceDetailsOpen = previous.open;
       super.render();
       const current = this.shadowRoot?.querySelector("[data-balance-details]");
       if (current) current.open = this._balanceDetailsOpen === true;
     }
+    refreshManual() {
+      this._manualForce = true;
+      try { this.render(); } finally { this._manualForce = false; }
+    }
+    onInput(event) {
+      const field = event.target.dataset?.manualField;
+      if (field && this._manualDraft && !this._manualDraft.busy) {
+        this._manualDraft[field] = event.target.value;
+        return;
+      }
+      super.onInput(event);
+    }
+    onChange(event) {
+      if (event.target.dataset?.manualField) { this.onInput(event); return; }
+      super.onChange(event);
+    }
+    manualPanel() {
+      const entry = householdEntry(this._hass);
+      if (this._source?.mode !== "backend" || !entry?.[1].attributes?.heimenergie_manual_meter) return "";
+      const [entity,state] = entry;
+      const admin = this._hass.user?.is_admin === true;
+      const revision = state.attributes.manual_revision;
+      const rows = Array.isArray(this._archive) ? this._archive : [];
+      const draft = this._manualDraft;
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Gerätezeit";
+      const date = t => new Date(t).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"medium"});
+      const form = admin && draft ? `<div class="tile" data-manual-form>
+        <h3>${draft.oldAt ? "Ablesung korrigieren" : "Zählerstand erfassen"}</h3>
+        <label>Zählerstand in kWh (ohne Tausendertrennzeichen)<input data-manual-field="kwh" type="text" inputmode="decimal" value="${esc(draft.kwh)}" ${draft.busy?"disabled":""}></label>
+        <label>Ablesezeitpunkt (${esc(zone)})<input data-manual-field="when" type="datetime-local" step="1" value="${esc(draft.when)}" ${draft.busy?"disabled":""}></label>
+        <div class="small muted">Datum und Uhrzeit entsprechen der Zeitzone dieses Geräts. Bei doppelten Uhrzeiten der Zeitumstellung gilt der frühere Zeitpunkt.</div>
+        ${draft.error?`<div class="note warn">${esc(draft.error)}</div>`:""}
+        <div class="actions"><button data-manual-action="save" ${draft.busy?"disabled":""}>${draft.busy?"Speichere …":"Speichern"}</button>
+          <button data-manual-action="cancel" ${draft.busy?"disabled":""}>Abbrechen</button>
+          ${draft.oldAt?`<button data-manual-action="delete" ${draft.busy?"disabled":""}>Löschen</button>`:""}</div></div>` : "";
+      const list = rows.slice().reverse().map(([t,value])=>`<div class="tile"><div class="row"><span>${esc(date(t))}</span><b>${kwh(value)}</b></div>${admin?`<div class="actions"><button data-manual-action="edit" data-time="${t}" ${draft?"disabled":""}>Korrigieren</button></div>`:""}</div>`).join("");
+      return `<div class="hr"></div><h3>Manueller Haushaltszähler</h3>
+        <div class="small muted">Optional · Keine TermuMeter-Verbindung erforderlich</div>
+        ${admin?`<div class="actions"><button data-manual-action="add" ${draft || !Number.isInteger(revision)?"disabled":""}>+ Zählerstand erfassen</button></div>`:"<p class=\"small muted\">Zählerstände können nur Administratoren ändern.</p>"}
+        ${form}<h3>Zählerstandshistorie (${rows.length})</h3>
+        ${list || `<p class="muted">${this._archive===null?"Historie wird geladen …":this._archive===false?"Historie nicht abrufbar.":"Noch keine Ablesungen vorhanden."}</p>`}
+        <div class="note">Ein Zählerwechsel wird in dieser Entwicklungsstufe noch nicht unterstützt. Keine sinkenden Zählerstände eintragen.</div>`;
+    }
+    async manualAction(button) {
+      const entry=householdEntry(this._hass);
+      if (!entry?.[1].attributes?.heimenergie_manual_meter || this._hass.user?.is_admin !== true) return;
+      const [entity,state]=entry;
+      const action=button.dataset.manualAction;
+      if (this._manualDraft?.busy) return;
+      if (action==="add" || action==="edit") {
+        const row=action==="edit" && this._archive?.find?.(r=>r[0]===Number(button.dataset.time));
+        if (action==="edit" && !row) return;
+        this._manualDraft={entity,revision:state.attributes.manual_revision,
+          oldAt:row?new Date(row[0]).toISOString():null,
+          kwh:row?String(row[1]).replace(".",","):"",when:manualLocalTime(row?row[0]:Date.now()),originalWhen:row?manualLocalTime(row[0]):null,error:"",busy:false};
+        this.refreshManual(); return;
+      }
+      if (action==="cancel") { this._manualDraft=null;this.refreshManual();return; }
+      const draft=this._manualDraft;
+      if (!draft || draft.entity!==entity || !["save","delete"].includes(action)) return;
+      if (action==="delete" && (!draft.oldAt || !window.confirm("Diese Ablesung dauerhaft löschen?"))) return;
+      const msg={type:"heimenergie/manual_meter_change",entity_id:entity,revision:draft.revision,
+        action:action==="delete"?"delete":draft.oldAt?"edit":"add"};
+      if (draft.oldAt) msg.old_at=draft.oldAt;
+      try {
+        if (action!=="delete") {
+          msg.read_at=draft.oldAt && draft.when===draft.originalWhen ? draft.oldAt : manualUTC(draft.when);
+          msg.kwh=draft.kwh.trim();
+          if (!/^[0-9]{1,9}([,.][0-9]{1,6})?$/.test(msg.kwh)) throw new Error("Ungültiger Zählerstand.");
+        }
+        draft.busy=true;draft.error="";this.refreshManual();
+        await this._hass.callWS(msg);
+        this._manualDraft=null;this._archiveKey=null;this._statsKey=null;
+      } catch(err) {
+        draft.busy=false;draft.error=String(err?.message || "Speichern fehlgeschlagen. Bitte Historie neu laden.");
+      }
+      this.refreshManual();
+    }
     onClick(event) {
+      const manual=event.target.closest("[data-manual-action]");
+      if (manual) { this.manualAction(manual); return; }
+      const cost=event.target.closest("[data-cost-history]");
+      if (cost) {
+        if (cost.dataset.costHistory==="older") this._costOffset=Math.min(12,(this._costOffset||1)+1);
+        else if (cost.dataset.costHistory==="newer") this._costOffset=Math.max(1,(this._costOffset||1)-1);
+        else { this._costEnergyKey=null;this._costRecordedKey=null; }
+        this.render();return;
+      }
       const b = event.target.closest("[data-balance]");
       if (!b) { super.onClick(event); return; }
       const action = b.dataset.balance;
@@ -596,21 +715,22 @@
     }
 
     balance(devices,compact=false) {
-      const meter = Object.entries(this._hass.states).find(([,s]) => s.attributes?.termumeter_register === "1.8.0");
+      const meter = householdEntry(this._hass);
       if (!meter || !this._hass.callWS) return "";
       const [entity, state] = meter;
       const attrs = state.attributes;
       const heading = '<div class="head"><h2>Haushaltsbilanz</h2></div>';
       const retry = '<button data-balance="retry">Erneut laden</button>';
-      this.requestData("_archive", JSON.stringify([entity,attrs.reading_id,attrs.history_count,attrs.monthly_count]), {
-        type:"heimenergie/meter_history", entity_id:entity
+      const manual=attrs.heimenergie_manual_meter===true;
+      this.requestData("_archive", JSON.stringify([entity,attrs.reading_id,attrs.history_count,attrs.monthly_count,attrs.manual_revision]), {
+        type:manual?"heimenergie/manual_meter_history":"heimenergie/meter_history", entity_id:entity
       }, rows => {
         const byTime = new Map(rows.map(([t,v,source]) => [Date.parse(t),[Date.parse(t),Number(v),source || "reading"]]));
         return [...byTime.values()].sort((a,b) => a[0]-b[0]);
       });
       if (!this._archive) return heading + (this._archive === false ? "Historie nicht abrufbar. "+retry : "Auslesungen werden geladen …");
       const points = this._archive;
-      if (points.length < 2) return heading + `<p>${points.length} von mindestens 2 verschiedenen Stichtagen vorhanden. In TermuMeter „Jetzt abgleichen“ wählen.</p>` + retry;
+      if (points.length < 2) return heading + `<p>${points.length} von mindestens 2 verschiedenen Stichtagen vorhanden. ${manual?"Weitere Zählerstände in der Haushaltsbilanz erfassen.":"In TermuMeter „Jetzt abgleichen“ wählen."}</p>` + retry;
       const mode = compact ? "month" : this._balanceMode || (this._config?.section==="balance" ? "month" : "interval");
       this._offset ??= 0;
       const zone = this._hass.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -630,7 +750,7 @@
       const details = `<p>${start!==from || end!==to ? "Teilzeitraum · " : ""}${range(start,end)}</p>`;
       const sourceLabel = t => {
         const source=points.find(p=>p[0]===t)?.[2];
-        return ({monthly:"Monatsvorwert",reading:"Auslesung",interval:"Vorstand aus Ablesedifferenz"})[source] || "interpoliert";
+        return ({monthly:"Monatsvorwert",reading:"Auslesung",interval:"Vorstand aus Ablesedifferenz",manual:"Manuelle Ablesung"})[source] || "interpoliert";
       };
       const sources = `<p class="small muted">${sourceLabel(start)} → ${sourceLabel(end)}</p>`;
       const ids = devices.map(d => d.energy_month || d.energy_today || "");
@@ -674,35 +794,67 @@
         tile("Nicht erfasster Verbrauch",kwh(complete?household-sum:null))+'</div>'+sources+'<p class="small muted">'+esc(note)+wait+'</p><details data-balance-details><summary>Geräte im Vergleichszeitraum <span class="small muted">('+known.length+'/'+devices.length+' mit Daten)</span></summary>'+breakdown+'</details>';
     }
 
-    monthHistory(devices) {
-      const zone = this._hass.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const now = new Date(localDateNumber(Date.now(),zone));
-      const start = midnight(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1),zone);
-      const keys = devices.map(d=>d.cost_month);
-      const ids = [...new Set(keys.filter(Boolean))];
-      if (!ids.length || !this._hass.callWS) return "";
-      const periodStart = midnight(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-12,1),zone);
-      this.requestData("_months",JSON.stringify([ids,start,zone]),{
-        type:"recorder/statistics_during_period",period:"month",types:["change"],
-        start_time:new Date(periodStart).toISOString(),end_time:new Date(start).toISOString(),statistic_ids:ids
-      },data=>data);
-      const label = ms=>new Date(ms).toLocaleDateString("de-DE",{month:"long",year:"numeric",timeZone:zone});
-      const months = [...new Set(Object.values(this._months||{}).flatMap(rows=>rows.map(r=>r.start)))].filter(ms=>ms<start).sort((a,b)=>b-a);
-      const rows = months.map(ms=>{
-        const costs = keys.map(id=>this._months[id]?.find(r=>r.start===ms)?.change);
-        const valid = costs.every(Number.isFinite) && ids.length===devices.length;
-        return `<div class="row"><span>${esc(label(ms))}</span><b>${valid?euro(costs.reduce((a,b)=>a+b,0)):"Daten unvollständig"}</b></div>`;
-      }).join("");
-      return '<h3>Gerätekosten nach Monat</h3>'+ (rows || (this._months===null?"Monatswerte werden geladen …":"Keine historischen Kostenstatistiken verfügbar."));
+    monthHistory(devices,price) {
+      const zone=this._hass.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (!this._hass.callWS || !devices.length) return "";
+      const offset=this._costOffset || 1;
+      const [start,end]=historyMonth(Date.now(),zone,offset);
+      const energyKeys=devices.map(d=>d.energy_month || d.energy_today || "");
+      const costKeys=devices.map(d=>{
+        const id=d.cost_month;
+        const unit=this._hass.states?.[id]?.attributes?.unit_of_measurement;
+        return unit==="€" || unit==="EUR" ? id : "";
+      });
+      const ids=keys=>[...new Set(keys.filter(Boolean))];
+      const energyIds=ids(energyKeys),costIds=ids(costKeys);
+      const first=Math.floor(start/HOUR)*HOUR-HOUR;
+      const until=Math.ceil(end/HOUR)*HOUR;
+      const request=(slot,keys,units)=>{
+        if (!keys.length) { this[slot]={};this[slot+"Key"]=null;return; }
+        this.requestData(slot,JSON.stringify([keys,first,until]),{
+          type:"recorder/statistics_during_period",period:"hour",types:["sum"],
+          start_time:new Date(first).toISOString(),end_time:new Date(until).toISOString(),
+          statistic_ids:keys,...(units?{units}:{}),
+        },data=>data);
+      };
+      request("_costEnergy",energyIds,{energy:"kWh"});
+      request("_costRecorded",costIds);
+      // Do not assume a fallback tariff if a configured live tariff is unavailable.
+      const tariffEntity=this._source?.mode==="backend"?this._source.priceEntity:this._config?.tariff_entity;
+      const estimatePrice=tariffEntity?numeric(this._hass,tariffEntity):price;
+      const heading=`<h3>Historische Gerätekosten</h3><div class="actions"><button data-cost-history="older" ${offset>=12?"disabled":""}>‹ Früher</button><b>${esc(new Date(start).toLocaleDateString("de-DE",{month:"long",year:"numeric",timeZone:zone}))}</b><button data-cost-history="newer" ${offset<=1?"disabled":""}>Später ›</button></div>`;
+      if (this._costEnergy===null || this._costRecorded===null) return heading+"<p>Historische Statistiken werden geladen …</p>";
+      const rows=devices.map((d,i)=>{
+        const e=energyKeys[i],c=costKeys[i];
+        // Duplicate statistics cannot be counted for multiple consumers.
+        const energy=e && energyKeys.filter(k=>k===e).length===1?hourlyEnergy(this._costEnergy?.[e],start,end):null;
+        const duplicateEnergy=e && energyKeys.filter(k=>k===e).length>1;
+        const recorded=!duplicateEnergy && c && costKeys.filter(k=>k===c).length===1?hourlyEnergy(this._costRecorded?.[c],start,end):null;
+        return {device:d,energy,...historicDeviceCost(energy,recorded,estimatePrice)};
+      });
+      const known=rows.filter(r=>r.value!==null),complete=known.length===devices.length;
+      const estimated=known.some(r=>r.kind==="estimated");
+      const sum=known.length?known.reduce((a,r)=>a+r.value,0):null;
+      const base=this._source?.baseMonthly;
+      const validBase=typeof base==="number"&&Number.isFinite(base)&&base>=0;
+      const label={recorded:"Aufgezeichnete Kostenstatistik",estimated:"Schätzung zum heutigen Arbeitspreis",missing:"Keine vollständige Statistik"};
+      const failed=this._costEnergy===false || this._costRecorded===false;
+      const summary=`<div class="stats"><div class="tile"><div class="key">${complete?"Gerätekosten":"Gerätekosten · Teilsumme"}</div><div class="value">${euro(sum)}</div><div class="sub">${known.length}/${devices.length} Geräte${estimated?" · geschätzt/teilweise geschätzt":""}</div></div>
+        ${validBase?`<div class="tile"><div class="key">Grundpreis (heutiger Tarif)</div><div class="value">${euro(base)}</div><div class="sub">Schätzung · einmalig</div></div>${complete?`<div class="tile"><div class="key">Erfasste Kosten inkl. Grundpreis</div><div class="value">${euro(sum+base)}</div><div class="sub">Schätzung</div></div>`:""}`:""}</div>`;
+      return heading+(failed?`<div class="note warn">Ein Statistikabruf ist fehlgeschlagen. <button data-cost-history="retry">Erneut laden</button></div>`:"")+summary+
+        `<div class="stack">${rows.map(r=>`<div class="tile"><div class="row"><b>${esc(displayName(r.device))}</b><b>${euro(r.value)}</b></div><div class="small muted">${kwh(r.energy)} · ${label[r.kind]}</div></div>`).join("")}</div>
+        <div class="note">Nur abgeschlossene Monate und die aktuell zugeordneten Verbraucher. Fehlende Stunden werden nicht als null Verbrauch gewertet. Historische Tarife sind noch nicht gespeichert; Schätzungen verwenden den heutigen Tarif${Number.isFinite(estimatePrice)&&estimatePrice>=0?" ("+fmt(estimatePrice,4)+" €/kWh)":""}. Keine vollständige Haushaltsstromrechnung.</div>`;
     }
-
     view(values,devices,price) {
-      if (this._config.section==="balance") return this.balance(devices) || '<div class="head"><h2>Haushaltsbilanz</h2></div><p>Kein Haushaltszähler verbunden.</p>';
+      if (this._config.section==="balance") {
+        const content=this.balance(devices) || '<div class="head"><h2>Haushaltsbilanz</h2></div><p>Kein Haushaltszähler verbunden.</p>';
+        return content+this.manualPanel();
+      }
       const totals=fixedTotals(this._hass,this._source,this._period,values);
       const rows=values.filter(x=>x.cost!==null||x.energy!==null).sort((a,b)=>(b.cost??-1)-(a.cost??-1));
       const max=Math.max(0,...rows.map(x=>x.cost??0));
       return `<div class="head"><h2>${this._config.section==="costs"?"Kostenübersicht":"Auswertung"}</h2><span class="small muted">Erfasste Geräte</span></div>
-        ${this._config.section==="costs" ? this.monthHistory(devices) : this.balance(devices)}
+        ${this._config.section==="costs" ? this.monthHistory(devices,price) : this.balance(devices)}
         <div class="head"><h2>Geräte und Kosten</h2></div>
         ${this.periodTabs()}
         <div class="stats">
@@ -748,9 +900,7 @@
 
   class HeimOverview extends HeimAnalysis {
     householdMeter() {
-      const meter = Object.values(this._hass.states).find(
-        entity => entity.attributes?.termumeter_register === "1.8.0"
-      );
+      const meter = householdEntry(this._hass)?.[1];
       if (!meter) return "";
       const attrs = meter.attributes;
       const date = raw => {

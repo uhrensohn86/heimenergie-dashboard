@@ -1,0 +1,64 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const registry = new Map();
+const sandbox={HTMLElement:class {}, customElements:{get:id=>registry.get(id),define:(id,cls)=>registry.set(id,cls)},window:{},console};
+vm.createContext(sandbox);
+let source=fs.readFileSync('dist/heimenergie-dashboard.js','utf8');
+source=source.replace('  class HeimAnalysis extends','  window.test={householdEntry,manualLocalTime,manualUTC,historyMonth,historicDeviceCost,hourlyEnergy};\n  class HeimAnalysis extends');
+vm.runInContext(source,sandbox);
+const h=sandbox.window.test;
+const hour=3600000;
+assert.equal(h.historicDeviceCost(100,null,.31).value,31);
+assert.equal(h.historicDeviceCost(100,29,.31).kind,'recorded');
+assert.equal(h.historicDeviceCost(100,0,.31).value,0);
+assert.equal(h.historicDeviceCost(null,null,.31).value,null);
+assert.equal(h.historicDeviceCost(100,null,null).value,null);
+assert.equal(h.historicDeviceCost(100,null,-.31).value,null);
+const [a,b]=h.historyMonth(Date.parse('2026-04-04T00:00:00Z'),'Europe/Berlin',1);
+assert.equal((b-a)/hour,743); // 31 days minus DST hour
+assert.equal(h.hourlyEnergy([{start:-hour,sum:3},{start:0,sum:5}],0,hour),2);
+assert.equal(h.hourlyEnergy([{start:0,sum:5}],0,hour),null);
+assert.equal(h.householdEntry({states:{m:{state:'unknown',attributes:{heimenergie_manual_meter:true}}}})[0],'m');
+assert.equal(h.householdEntry({states:{m:{attributes:{heimenergie_manual_meter:true}},t:{attributes:{termumeter_register:'1.8.0'}}}})[0],'t');
+assert.equal(h.householdEntry({states:{m:{attributes:{heimenergie_manual_meter:true}},t:{state:'unavailable',attributes:{termumeter_register:'1.8.0'}}}})[0],'m');
+assert.equal(h.manualUTC(h.manualLocalTime(Date.parse('2026-11-15T12:00:00Z'))),'2026-11-15T12:00:00.000Z');
+assert.throws(()=>h.manualUTC('invalid'));
+const card=Object.create(registry.get('heimenergie-analysis').prototype);
+card.render=()=>{};
+card._source={mode:'backend',baseMonthly:10};
+card._hass={states:{manual:{state:'unknown',attributes:{heimenergie_manual_meter:true,manual_revision:0}}},user:{is_admin:true},config:{time_zone:'UTC'},callWS:async()=>[]};
+card._config={section:'balance'};
+(async()=>{
+  assert.match(card.balance([]),/geladen/);await Promise.resolve();
+  assert.match(card.balance([]),/Weitere Zählerstände/);
+  assert.match(card.manualPanel(),/Zählerstand erfassen/);
+  card._hass.user.is_admin=false;
+  assert.doesNotMatch(card.manualPanel(),/data-manual-action="add"/);
+  card._hass.user.is_admin=true;
+  await card.manualAction({dataset:{manualAction:'add'}});
+  assert.match(card.manualPanel(),/data-manual-form/);
+  card._manualDraft.kwh='100';
+  card._manualDraft.when=h.manualLocalTime(Date.parse('2026-01-01T00:00:00Z'));
+  let msg;card._hass.callWS=async m=>{msg=m;return {revision:1};};
+  await card.manualAction({dataset:{manualAction:'save'}});
+  assert.equal(msg.type,'heimenergie/manual_meter_change');assert.equal(msg.kwh,'100');assert.equal(msg.revision,0);
+  assert.equal(card._manualDraft,null);
+  const costCard=Object.create(registry.get('heimenergie-analysis').prototype);
+  costCard.render=()=>{};costCard._source={mode:'backend',baseMonthly:10};
+  const [from,to]=h.historyMonth(Date.now(),'UTC',1);
+  const energyRows=[];const costRows=[];
+  for(let t=from-hour,n=0;t<to;t+=hour,n++) {
+    energyRows.push({start:t,sum:n});costRows.push({start:t,sum:n*.25});
+  }
+  costCard._hass={states:{c2:{attributes:{unit_of_measurement:'EUR'}}},config:{time_zone:'UTC'},callWS:async m=>
+    m.statistic_ids.includes('c2')?{c2:costRows}:{e1:energyRows,e2:energyRows}};
+  const ds=[{name:'Test A',energy_month:'e1'},{name:'Test B',energy_month:'e2',cost_month:'c2'}, {name:'Test C',energy_month:'e3'}];
+  assert.match(costCard.monthHistory(ds,.31),/geladen/);await Promise.resolve();
+  const html=costCard.monthHistory(ds,.31);
+  assert.match(html,/Schätzung zum heutigen Arbeitspreis/);
+  assert.match(html,/Aufgezeichnete Kostenstatistik/);
+  assert.match(html,/Teilsumme/);assert.match(html,/2\/3 Geräte/);
+  assert.doesNotMatch(html,/Erfasste Kosten inkl. Grundpreis/);
+  console.log('Historical cost helpers, monthly estimates, DST, source separation and manual UI passed');
+})().catch(err=>{console.error(err);process.exitCode=1;});
