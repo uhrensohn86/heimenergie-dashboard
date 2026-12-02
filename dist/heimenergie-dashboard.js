@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.12 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.13 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.12";
+  const VERSION = "0.4.0-alpha.13";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
@@ -592,10 +592,67 @@
       return {value:energy*price,kind:"estimated"};
     return {value:null,kind:"missing"};
   }
+  // Calendar windows and tariff boundaries use the HA time zone, not the browser zone.
+  const validRate = v => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  function tariffDate(day) { return new Date(day).toISOString().slice(0,10); }
+  function costWindow(now,zone,period,offset=0) {
+    const day=localDateNumber(now,zone), d=new Date(day), y=d.getUTCFullYear(), m=d.getUTCMonth();
+    let a,b;
+    if(period==="today") {a=day-offset*DAY;b=a+DAY;}
+    else if(period==="week") {a=day-((d.getUTCDay()+6)%7+offset*7)*DAY;b=a+7*DAY;}
+    else if(period==="year") {a=Date.UTC(y-offset,0,1);b=Date.UTC(y-offset+1,0,1);}
+    else {a=Date.UTC(y,m-offset,1);b=Date.UTC(y,m-offset+1,1);}
+    return [midnight(a,zone),midnight(b,zone)];
+  }
+  function tariffSegments(start,end,zone,rows,price,base) {
+    if(!(end>start)) return [];
+    const dated=(rows||[]).map(r=>({at:midnight(Date.parse(r.date+"T00:00:00Z"),zone),price:Number(r.price),base:Number(r.base)}))
+      .filter(r=>Number.isFinite(r.at)&&validRate(r.price)&&validRate(r.base)).sort((a,b)=>a.at-b.at);
+    const boundaries=[start,...dated.filter(r=>r.at>start&&r.at<end).map(r=>r.at),end];
+    return boundaries.slice(0,-1).map((a,i)=>{
+      const rate=dated.filter(r=>r.at<=a).at(-1);
+      return {start:a,end:boundaries[i+1],price:rate?.price??price,base:rate?.base??base,fallback:!rate};
+    });
+  }
+  function tariffEnergyCost(segments,energyAt) {
+    if(!segments.length) return null;
+    let result=0;
+    for(const s of segments) {
+      const energy=energyAt(s.start,s.end);
+      if(!validRate(energy)||!validRate(s.price)) return null;
+      result+=energy*s.price;
+    }
+    return result;
+  }
+  function tariffBaseCost(segments,zone) {
+    if(!segments.length) return null;
+    let result=0;
+    for(const s of segments) {
+      if(!validRate(s.base)) return null;
+      const civil=t=>{const day=localDateNumber(t,zone),a=midnight(day,zone),b=midnight(day+DAY,zone);return day/DAY+(b>a?(t-a)/(b-a):0);};
+      let a=s.start;
+      while(a<s.end) {
+        const d=new Date(localDateNumber(a,zone)), next=Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1);
+        const b=Math.min(s.end,midnight(next,zone));
+        if(b<=a)return null;
+        const count=new Date(next-DAY).getUTCDate();
+        result+=s.base*(civil(b)-civil(a))/count;
+        a=b;
+      }
+    }
+    return result;
+  }
+  function coveredMeterEnergy(points,start,end) {
+    if(!Array.isArray(points)||points.length<2||!(end>start)) return null;
+    const v=[readingAt(points,start),...points.filter(p=>p[0]>start&&p[0]<end).map(p=>p[1]),readingAt(points,end)];
+    return v.some((n,i)=>!validRate(n)||(i>0&&n<v[i-1]))?null:v.at(-1)-v[0];
+  }
   class HeimAnalysis extends HeimCard {
     // HA state pushes rebuild the DOM. Preserve the user's expansion state,
     // including across temporary loading/error views without a details node.
     render() {
+      if (this._tariffDraft && loadSource(this._hass,this._config).entity !== this._tariffDraft.entity) this._tariffDraft=null;
+      if (this._tariffDraft && !this._tariffForce && this.shadowRoot?.querySelector("[data-tariff-form]")) return;
       if (this._manualDraft && householdEntry(this._hass)?.[0] !== this._manualDraft.entity) this._manualDraft=null;
       if (this._manualDraft && !this._manualForce && this.shadowRoot?.querySelector("[data-manual-form]")) return;
       const previous = this.shadowRoot?.querySelector("[data-balance-details]");
@@ -609,6 +666,8 @@
       try { this.render(); } finally { this._manualForce = false; }
     }
     onInput(event) {
+      const tariffField=event.target.dataset?.tariffField;
+      if (tariffField && this._tariffDraft && !this._tariffDraft.busy) { this._tariffDraft[tariffField]=event.target.value; return; }
       const field = event.target.dataset?.manualField;
       if (field && this._manualDraft && !this._manualDraft.busy) {
         this._manualDraft[field] = event.target.value;
@@ -617,7 +676,7 @@
       super.onInput(event);
     }
     onChange(event) {
-      if (event.target.dataset?.manualField) { this.onInput(event); return; }
+      if (event.target.dataset?.manualField || event.target.dataset?.tariffField) { this.onInput(event); return; }
       super.onChange(event);
     }
     manualPanel() {
@@ -682,14 +741,148 @@
       }
       this.refreshManual();
     }
+    refreshTariff() {
+      this._tariffForce=true;
+      try { this.render(); } finally { this._tariffForce=false; }
+    }
+    tariffPanel(price,zone) {
+      if(this._source?.mode!=="backend" || !this._hass.callWS) return "";
+      const data=this._tariffHistory, rows=Array.isArray(data?.rows)?data.rows:[];
+      const admin=this._hass.user?.is_admin===true, draft=this._tariffDraft;
+      const today=tariffDate(localDateNumber(Date.now(),zone));
+      const active=rows.filter(r=>r.date<=today).at(-1)?.date;
+      const button=`<div class="actions"><button data-tariff-action="toggle">${this._tariffOpen?"Tarife schließen":"Stromtarife verwalten"}</button></div>`;
+      if(!this._tariffOpen) return button;
+      const list=rows.map(r=>`<div class="tile"><div class="row"><b>${esc(r.date)}</b>${admin&&!draft?`<button data-tariff-action="edit" data-date="${esc(r.date)}">Bearbeiten</button>`:""}</div><div>${fmt(Number(r.price),4)} €/kWh · ${euro(Number(r.base))}/Monat</div><div class="small muted">${r.date===active?"Aktiv":r.date>today?"Geplant":"Historisch"}</div></div>`).join("");
+      const editor=draft?`<div class="tile" data-tariff-form><b>${draft.oldDate?"Tarif bearbeiten":"Neuer Tarif"}</b>
+        <label>Gültig ab (HA-Zeitzone)<input type="date" data-tariff-field="date" value="${esc(draft.date)}" ${draft.busy?"disabled":""}></label>
+        <label>Arbeitspreis (€/kWh)<input inputmode="decimal" data-tariff-field="price" value="${esc(draft.price)}" ${draft.busy?"disabled":""}></label>
+        <label>Monatlicher Grundpreis (€)<input inputmode="decimal" data-tariff-field="base" value="${esc(draft.base)}" ${draft.busy?"disabled":""}></label>
+        ${draft.error?`<p class="note warn">${esc(draft.error)}</p>`:""}
+        <div class="actions"><button data-tariff-action="save" ${draft.busy?"disabled":""}>Speichern</button><button data-tariff-action="cancel" ${draft.busy?"disabled":""}>Abbrechen</button>${draft.oldDate?`<button data-tariff-action="delete" ${draft.busy?"disabled":""}>Löschen</button>`:""}</div></div>`:"";
+      return button+`<h3>Tarifhistorie</h3>${data===false?'<p class="note warn">Tarifhistorie nicht abrufbar. Integration aktualisieren oder erneut laden.</p>':data==null?'<p>Tarife werden geladen …</p>':`<div class="stack">${list||'<p class="small muted">Noch keine Tarifstichtage gespeichert.</p>'}${editor}</div>${admin&&!draft?'<div class="actions"><button data-tariff-action="add">+ Tarif hinzufügen</button></div>':""}`}
+        <div class="small muted">Gültig bis zum nächsten Stichtag. Vor dem ersten Eintrag wird der aktuelle Tarif nur als Schätzung verwendet. Diese Historie steuert die Kostenansicht; die bestehenden Live-Sensoren und Tarifeinstellungen bleiben unverändert.</div>`;
+    }
+    async tariffAction(button) {
+      const action=button.dataset.tariffAction, data=this._tariffHistory, entity=this._source?.entity;
+      if(action==="toggle") {if(this._tariffDraft?.busy)return;this._tariffOpen=!this._tariffOpen;this._tariffDraft=null;this.refreshTariff();return;}
+      if(this._hass.user?.is_admin!==true || !entity || !Array.isArray(data?.rows))return;
+      if(action==="add"||action==="edit") {
+        const r=data.rows.find(r=>r.date===button.dataset.date);
+        if(action==="edit"&&!r)return;
+        const zone=this._hass.config?.time_zone||"UTC", price=effectivePrice(this._hass,this._config,this._source);
+        this._tariffDraft={entity,revision:data.revision,oldDate:r?.date,date:r?.date||tariffDate(localDateNumber(Date.now(),zone)),price:r?.price??(validRate(price)?String(price):""),base:r?.base??(validRate(this._source.baseMonthly)?String(this._source.baseMonthly):""),busy:false,error:""};
+        this.refreshTariff();return;
+      }
+      const d=this._tariffDraft;
+      if(!d||d.busy||d.entity!==entity)return;
+      if(action==="cancel") {this._tariffDraft=null;this.refreshTariff();return;}
+      if(!["save","delete"].includes(action))return;
+      if(action==="delete"&&(!d.oldDate||!window.confirm("Tarif löschen? Historische Kosten können sich dadurch ändern.")))return;
+      if(action==="save"&&d.oldDate&&!window.confirm("Tarif ändern? Historische Kosten werden neu berechnet."))return;
+      d.busy=true;d.error="";this.refreshTariff();
+      try {
+        const msg={type:"heimenergie/tariff_change",entity_id:entity,revision:d.revision,action:action==="delete"?"delete":d.oldDate?"edit":"add"};
+        if(d.oldDate)msg.old_date=d.oldDate;
+        if(action==="save")Object.assign(msg,{date:d.date,price:d.price.trim(),base:d.base.trim()});
+        await this._hass.callWS(msg);
+        this._tariffDraft=null;this._tariffEpoch=(this._tariffEpoch||0)+1;this._tariffHistoryKey=null;
+      } catch(err) {d.busy=false;d.error=String(err?.message||"Speichern fehlgeschlagen. Abbrechen und neu laden.");}
+      this.refreshTariff();
+    }
+    unifiedCosts(devices,price) {
+      const zone=this._hass.config?.time_zone||Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const period=this._period||"month", offset=this._costPeriodOffset||0, now=Date.now();
+      const limit={today:366,week:104,month:60,year:5}[period]||60;
+      const [start,calendarEnd]=costWindow(now,zone,period,offset);
+      // Recorder's most recent completed hour can take a few minutes to appear.
+      const end=Math.min(calendarEnd,Math.floor((now-5*60000)/HOUR)*HOUR);
+      const date=t=>new Date(t).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short",timeZone:zone});
+      const label=period==="month"?new Date(start).toLocaleDateString("de-DE",{month:"long",year:"numeric",timeZone:zone}):period==="year"?new Date(start).toLocaleDateString("de-DE",{year:"numeric",timeZone:zone}):period==="week"?"Woche ab "+new Date(start).toLocaleDateString("de-DE",{timeZone:zone}):new Date(start).toLocaleDateString("de-DE",{timeZone:zone});
+      const head=`<div class="head"><h2>Kostenübersicht</h2></div><div class="tabs">${[["today","Tag"],["week","Woche"],["month","Monat"],["year","Jahr"]].map(([p,l])=>`<button data-cost-period="${p}" aria-pressed="${p===period}">${l}</button>`).join("")}</div><div class="actions"><button data-cost-history="older" ${offset>=limit?"disabled":""}>‹ Früher</button><b>${esc(label)}</b><button data-cost-history="newer" ${offset===0?"disabled":""}>Später ›</button><button data-cost-history="retry" aria-label="Neu laden">↻</button></div>`;
+      if(!this._hass.callWS)return head+'<p>Statistik-API nicht verfügbar.</p>';
+      if(this._source?.mode==="backend")this.requestData("_tariffHistory",JSON.stringify([this._source.entity,this._tariffEpoch||0,Math.floor(now/300000)]),{type:"heimenergie/tariff_history",entity_id:this._source.entity},data=>data);
+      else this._tariffHistory={rows:[]};
+      const panel=this.tariffPanel(price,zone);
+      if(end<=start)return head+'<p>Noch keine abgeschlossene Statistikstunde im Zeitraum.</p>'+panel;
+      const keys=devices.map(d=>d.energy_month||d.energy_today||"");
+      const unique=[...new Set(keys.filter(Boolean))];
+      const first=Math.floor(start/HOUR)*HOUR-HOUR,until=Math.ceil(end/HOUR)*HOUR;
+      if(unique.length)this.requestData("_unifiedEnergy",JSON.stringify([unique,first,until,this._tariffEpoch||0]),{type:"recorder/statistics_during_period",period:"hour",types:["sum"],start_time:new Date(first).toISOString(),end_time:new Date(until).toISOString(),statistic_ids:unique,units:{energy:"kWh"}},data=>data);
+      else this._unifiedEnergy={};
+      const costKeys=devices.map(d=>["€","EUR"].includes(this._hass.states?.[d.cost_month]?.attributes?.unit_of_measurement)?d.cost_month:"");
+      const costIds=[...new Set(costKeys.filter(Boolean))];
+      const useRecorded=this._tariffHistory===false||(Array.isArray(this._tariffHistory?.rows)&&this._tariffHistory.rows.length===0);
+      if(useRecorded&&costIds.length)this.requestData("_unifiedRecorded",JSON.stringify([costIds,first,until,this._tariffEpoch||0]),{type:"recorder/statistics_during_period",period:"hour",types:["sum"],start_time:new Date(first).toISOString(),end_time:new Date(until).toISOString(),statistic_ids:costIds},data=>data);
+      else {this._unifiedRecorded={};this._unifiedRecordedKey=null;}
+      const meter=householdEntry(this._hass);
+      if(meter) {
+        const [entity,state]=meter, a=state.attributes;
+        this.requestData("_costArchive",JSON.stringify([entity,a.reading_id,a.history_count,a.monthly_count,a.manual_revision,this._tariffEpoch||0]),{type:a.heimenergie_manual_meter===true?"heimenergie/manual_meter_history":"heimenergie/meter_history",entity_id:entity},rows=>{
+          const map=new Map(rows.filter(r=>r[1]!==null&&r[1]!=="").map(([t,v,s])=>[Date.parse(t),[Date.parse(t),Number(v),s]]));return [...map.values()].filter(p=>Number.isFinite(p[0])&&validRate(p[1])).sort((a,b)=>a[0]-b[0]);
+        });
+      } else {this._costArchive=[];this._costArchiveKey=null;}
+      const range=`<p class="small muted">${esc(date(start))} – ${esc(date(end))}${end<calendarEnd?" · bis zur letzten abgeschlossenen Statistikstunde":""}</p>`;
+      if(this._unifiedEnergy===null||this._tariffHistory===null||this._costArchive===null||this._unifiedRecorded===null)return head+range+"<p>Statistiken werden geladen …</p>"+panel;
+      const tariffRows=Array.isArray(this._tariffHistory?.rows)?this._tariffHistory.rows:[];
+      const tariffEntity=this._source?.mode==="backend"?this._source.priceEntity:this._config?.tariff_entity;
+      const fallback=tariffEntity?numeric(this._hass,tariffEntity):price;
+      const segments=(a,b)=>tariffSegments(a,b,zone,tariffRows,fallback,this._source?.baseMonthly);
+      const energyAt=(key,a,b)=>key&&keys.filter(k=>k===key).length===1?hourlyEnergy(this._unifiedEnergy?.[key],a,b):null;
+      const rowsFor=(a,b,allowRecorded=false)=>{const s=segments(a,b);return devices.map((device,i)=>{
+        const key=keys[i],costKey=costKeys[i],duplicate=key&&keys.filter(k=>k===key).length>1;
+        const recorded=allowRecorded&&useRecorded&&!duplicate&&costKey&&costKeys.filter(k=>k===costKey).length===1?hourlyEnergy(this._unifiedRecorded?.[costKey],a,b):null;
+        return {device,energy:energyAt(key,a,b),cost:validRate(recorded)?recorded:tariffEnergyCost(s,(x,y)=>energyAt(key,x,y)),recorded:validRate(recorded)};
+      });};
+      const sum=(rows,key)=>{const values=rows.map(r=>r[key]).filter(validRate);return {known:values.length,value:values.length?values.reduce((a,b)=>a+b,0):null};};
+      const all=rowsFor(start,end,true), e=sum(all,"energy"), c=sum(all,"cost"), complete=c.known===devices.length&&devices.length>0;
+      const base=tariffBaseCost(segments(start,end),zone);
+      const tile=(key,value,sub="")=>`<div class="tile"><div class="key">${esc(key)}</div><div class="value">${value}</div>${sub?`<div class="sub">${esc(sub)}</div>`:""}</div>`;
+      const pts=this._costArchive;
+      let house="", householdFull=false;
+      if(Array.isArray(pts)&&pts.length>=2){
+        const a=Math.max(start,pts[0][0]),b=Math.min(end,pts.at(-1)[0]);
+        if(b>a){
+          const ss=segments(a,b), h=coveredMeterEnergy(pts,a,b), variable=tariffEnergyCost(ss,(x,y)=>coveredMeterEnergy(pts,x,y)), fixed=tariffBaseCost(ss,zone);
+          const compare=rowsFor(a,b), ce=sum(compare,"energy"), cc=sum(compare,"cost");
+          const full=ce.known===devices.length&&cc.known===devices.length&&devices.length>0;
+          const rest=full&&validRate(h)&&ce.value<=h+1e-8&&validRate(variable)&&cc.value<=variable+1e-8?Math.max(0,variable-cc.value):null;
+          const total=validRate(variable)&&validRate(fixed)?variable+fixed:null;
+          householdFull=a===start&&b===end&&total!==null;
+          const estimated=ss.some(s=>s.fallback||!pts.some(p=>p[0]===s.start)||!pts.some(p=>p[0]===s.end));
+          house=`<div class="stats">${tile(householdFull?"Haushaltskosten":"Haushaltskosten · Teilzeitraum",euro(total),estimated?"Geschätzt":"Aus Zählerstand und Tarif berechnet")}${tile("Netzbezug",kwh(h))}${tile("Nicht erfasster Verbrauch",euro(rest),rest===null?"Nicht sicher bestimmbar":"Zum Haushaltstarif")}${tile("Grundpreis Haushalt",euro(fixed))}</div><p class="small muted">Haushaltsbilanz: ${esc(date(a))} – ${esc(date(b))}${!householdFull?" · abweichender Zeitraum":""}. ${estimated?"Tarif oder Zählergrenzen geschätzt.":""} ${full?"Erfasste Geräte zum Haushaltstarif in diesem Zeitraum: "+euro(cc.value)+".":""}</p>`;
+        }
+      }
+      if(!house)house=`<p class="small muted">${this._costArchive===false?"Zählerhistorie nicht abrufbar.":"Keine ausreichende Zählerhistorie für Haushaltsgesamtkosten."}</p>`;
+      const max=Math.max(0,...all.map(r=>r.cost??0));
+      const list=all.sort((a,b)=>(b.cost??-1)-(a.cost??-1)).map(r=>`<div class="tile"><div class="row"><b>${icon(consumerIcon(r.device))} ${esc(displayName(r.device))}</b><b>${euro(r.cost)}</b></div><div class="bar"><span style="width:${max&&validRate(r.cost)?Math.max(0,Math.min(100,r.cost/max*100)):0}%"></span></div><div class="small muted">${kwh(r.energy)}${r.cost===null?" · Statistik oder Tarif fehlt":r.recorded?" · aufgezeichnete Kosten":""}</div></div>`).join("");
+      const fallbackUsed=segments(start,end).some(s=>s.fallback);
+      const partialHours=start%HOUR!==0||end%HOUR!==0;
+      return head+range+house+`<div class="stats">${tile(complete?"Erfasste Gerätekosten":"Gerätekosten · Teilsumme",euro(c.value),`${c.known}/${devices.length} Geräte${fallbackUsed||partialHours?" · geschätzt/teilweise geschätzt":""}`)}${tile("Erfasste Energie",kwh(e.value),`${e.known}/${devices.length} Geräte`)}${!householdFull?tile("Grundpreis (einmalig)",euro(base),"Für gewählten Zeitraum")+(complete&&validRate(base)?tile("Erfasst inkl. Grundpreis",euro(c.value+base)):""):""}</div><h3>Verbrauchskosten je Gerät</h3><div class="stack">${list||"Keine Geräte konfiguriert."}</div>${this._unifiedEnergy===false||this._tariffHistory===false||this._unifiedRecorded===false?'<p class="note warn">Ein Datenabruf ist fehlgeschlagen. Bitte neu laden.</p>':""}<details class="note"><summary>Berechnung und Datenqualität</summary>Nur aktuell zugeordnete Verbraucher. Fehlende Stunden sind keine Nullwerte. Ohne gespeicherte Tarifhistorie haben vorhandene aufgezeichnete Gerätekosten Vorrang; die Haushaltsbilanz verwendet einheitlich den Haushaltstarif. ${fallbackUsed?"Vor dem ersten Tarifstichtag wird der aktuelle Tarif als Schätzung verwendet. ":"Gespeicherte Tarifstichtage verwendet. "}Kosten und Grundpreis sind zeitanteilig bis zum angezeigten Ende gerechnet. Angebrochene Statistikstunden und interpolierte Zählerstände sind Schätzungen. Dynamische Tarife werden nicht automatisch historisiert.</details>`+panel;
+    }
     onClick(event) {
+      const tariffButton=event.target.closest("[data-tariff-action]");
+      if(tariffButton) {this.tariffAction(tariffButton);return;}
+      const periodButton=event.target.closest("[data-cost-period]");
+      if(periodButton) {
+        if(this._tariffDraft)return;
+        this._period=periodButton.dataset.costPeriod;this._costPeriodOffset=0;this.render();return;
+      }
       const manual=event.target.closest("[data-manual-action]");
       if (manual) { this.manualAction(manual); return; }
       const cost=event.target.closest("[data-cost-history]");
       if (cost) {
-        if (cost.dataset.costHistory==="older") this._costOffset=Math.min(12,(this._costOffset||1)+1);
-        else if (cost.dataset.costHistory==="newer") this._costOffset=Math.max(1,(this._costOffset||1)-1);
-        else { this._costEnergyKey=null;this._costRecordedKey=null; }
+        if(this._tariffDraft)return;
+        if(this._config.section==="costs" && this._hass.callWS) {
+          const limit={today:366,week:104,month:60,year:5}[this._period]||60;
+          if(cost.dataset.costHistory==="older")this._costPeriodOffset=Math.min(limit,(this._costPeriodOffset||0)+1);
+          else if(cost.dataset.costHistory==="newer")this._costPeriodOffset=Math.max(0,(this._costPeriodOffset||0)-1);
+          else {this._tariffEpoch=(this._tariffEpoch||0)+1;this._tariffHistoryKey=null;this._unifiedEnergyKey=null;this._unifiedRecordedKey=null;this._costArchiveKey=null;}
+        } else {
+          if (cost.dataset.costHistory==="older") this._costOffset=Math.min(12,(this._costOffset||1)+1);
+          else if (cost.dataset.costHistory==="newer") this._costOffset=Math.max(1,(this._costOffset||1)-1);
+          else { this._costEnergyKey=null;this._costRecordedKey=null; }
+        }
         this.render();return;
       }
       const b = event.target.closest("[data-balance]");
@@ -850,6 +1043,7 @@
         const content=this.balance(devices) || '<div class="head"><h2>Haushaltsbilanz</h2></div><p>Kein Haushaltszähler verbunden.</p>';
         return content+this.manualPanel();
       }
+      if (this._config.section==="costs" && this._hass.callWS) return this.unifiedCosts(devices,price);
       const totals=fixedTotals(this._hass,this._source,this._period,values);
       const rows=values.filter(x=>x.cost!==null||x.energy!==null).sort((a,b)=>(b.cost??-1)-(a.cost??-1));
       const max=Math.max(0,...rows.map(x=>x.cost??0));
