@@ -1,9 +1,9 @@
-/* HeimEnergie Dashboard - v0.4.0-alpha.11 (MIT). No external dependencies. */
+/* HeimEnergie Dashboard - v0.4.0-alpha.12 (MIT). No external dependencies. */
 (() => {
   "use strict";
   const HISTORY_HOURS = 12;
   const HISTORY_WINDOW_MS = HISTORY_HOURS * 60 * 60 * 1000;
-  const VERSION = "0.4.0-alpha.11";
+  const VERSION = "0.4.0-alpha.12";
   const STRATEGY = "heimenergie";
   const PERIODS = [
     ["today", "Heute"], ["week", "Woche"],
